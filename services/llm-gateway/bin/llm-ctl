@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""llm-ctl: comandi del gateway LLM (pronoia P6; contratto: pronoia docs/p6/PROGETTO.md §Deploy).
+
+  llm-ctl chiamante aggiungi <nome> [--permessi a,b] [--budget-giorno USD] [--budget-mese USD] [--rpm N]
+  llm-ctl chiamante elenca [--json] [--tutti] | chiamante revoca <nome>
+  llm-ctl stato | url
+  llm-ctl chiavi stato | ricarica
+  llm-ctl consumi [--chiamante X] [--dal AAAA-MM-GG] [--json] | misura
+  llm-ctl su | giu     (installa e avvia / ferma l'unità systemd --user llm-gateway.service)
+
+LLM_GATEWAY_HOME e LLM_GATEWAY_URL lo puntano a un gateway di prova. La chiave nuova si stampa una volta sola: il file
+chiamanti.json (0600, scrittura atomica) ne tiene solo lo SHA-256.
+"""
+import argparse
+import datetime
+import fcntl
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+import chiamanti  # noqa: E402
+import config  # noqa: E402
+
+RE_NOME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+UNITA = "llm-gateway.service"
+
+
+def url():
+    if os.environ.get("LLM_GATEWAY_URL"):
+        return os.environ["LLM_GATEWAY_URL"].rstrip("/")
+    try:
+        a = config.carica(os.environ.get("LLM_GATEWAY_CONFIG", config.CONFIG_PREDEFINITA))["ascolto"]
+        return f"http://{a['host']}:{a['porta']}"
+    except config.ErroreConfig:
+        return "http://127.0.0.1:11437"
+
+
+def ora():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Bloccato:
+    """Lettura-modifica-scrittura di chiamanti.json sotto flock (due llm-ctl insieme non si perdono una modifica)."""
+
+    def __init__(self, percorso):
+        self.percorso = percorso
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.percorso), mode=0o700, exist_ok=True)
+        self.fd = os.open(self.percorso + ".lock", os.O_WRONLY | os.O_CREAT, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return config.leggi_chiamanti(self.percorso)
+
+    def __exit__(self, *_):
+        os.close(self.fd)
+
+
+def aggiungi(a, percorso):
+    if not RE_NOME.fullmatch(a.nome):
+        sys.exit(f"llm-ctl: nome non valido «{a.nome}» (serve [a-z0-9][a-z0-9-]{{0,39}})")
+    permessi = [p for p in a.permessi.split(",") if p]
+    ignoti = [p for p in permessi if p not in config.PERMESSI]
+    if ignoti or not permessi:
+        sys.exit(f"llm-ctl: permessi non validi {ignoti or permessi} (ammessi: {','.join(config.PERMESSI)})")
+    chiave = "llmg-" + secrets.token_urlsafe(32)
+    with Bloccato(percorso) as tutti:
+        if a.nome in tutti:
+            sys.exit(f"llm-ctl: il chiamante {a.nome} esiste già (anche revocato: il nome resta nel registro)")
+        tutti[a.nome] = {"sha256": chiamanti.sha256(chiave), "creato": ora(), "permessi": permessi,
+                         "budget_giorno_usd": a.budget_giorno, "budget_mese_usd": a.budget_mese, "rpm": a.rpm,
+                         "revocato": None}
+        config.scrivi_chiamanti(percorso, tutti)
+    print(f"chiamante {a.nome} aggiunto; la chiave si vede solo ora:", file=sys.stderr)
+    print(chiave)
+
+
+def revoca(a, percorso):
+    with Bloccato(percorso) as tutti:
+        if a.nome not in tutti:
+            sys.exit(f"llm-ctl: chiamante sconosciuto: {a.nome}")
+        if not tutti[a.nome].get("revocato"):
+            tutti[a.nome]["revocato"] = ora()
+            config.scrivi_chiamanti(percorso, tutti)
+    print(f"chiamante {a.nome} revocato")
+
+
+def elenca(a, percorso):
+    voci = [{"nome": n, **{k: v.get(k) for k in ("creato", "permessi", "budget_giorno_usd", "budget_mese_usd", "rpm", "revocato")}}
+            for n, v in sorted(config.leggi_chiamanti(percorso).items()) if a.tutti or not v.get("revocato")]
+    if a.json:
+        print(json.dumps(voci, ensure_ascii=False))
+        return
+    for v in voci:
+        stato = f"revocato {v['revocato']}" if v["revocato"] else "attivo"
+        print(f"{v['nome']:<40} {','.join(v['permessi']):<28} giorno {v['budget_giorno_usd']} mese {v['budget_mese_usd']} "
+              f"rpm {v['rpm']}  {stato}")
+
+
+def stato(_a, _p):
+    try:
+        with urllib.request.urlopen(url() + "/health", timeout=3) as r:
+            ok = r.status == 200
+    except OSError:
+        ok = False
+    print(f"{url()}: {'attivo' if ok else 'non risponde'}")
+    sys.exit(0 if ok else 1)
+
+
+def chiavi_stato(_a, _p):
+    """stato/chiavi.json, senza le pause già scadute (il gateway lo riscrive solo quando cambia qualcosa)."""
+    try:
+        with open(os.path.join(config.percorsi()[1], "chiavi.json")) as f:
+            tutto = json.load(f)
+    except (OSError, ValueError):
+        sys.exit("llm-ctl: stato delle chiavi non disponibile (il gateway non è mai partito?)")
+    ora = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for v in (x for x in tutto.values() if isinstance(x, dict)):
+        v["pause"] = [p for p in v["pause"] if p["fino"] > ora]
+        v["in_pausa"] = len(v["pause"])
+    print(json.dumps(tutto, indent=1))
+
+
+def ricarica(_a, _p):
+    try:
+        with open(os.path.join(config.percorsi()[1], "gateway.pid")) as f:
+            pid = int(f.read().split()[0])
+        os.kill(pid, signal.SIGHUP)
+    except (OSError, ValueError, IndexError):
+        sys.exit("llm-ctl: gateway non in esecuzione (stato/gateway.pid mancante o PID inesistente)")
+    print(f"ricarica inviata al PID {pid}")
+
+
+def totali(righe, chiave):
+    """Raggruppa le righe del registro per il campo `chiave`: richieste, token, costo, errori per tipo."""
+    t = {}
+    for r in righe:
+        x = t.setdefault(r.get(chiave) or "(nessuno)", {"richieste": 0, "token_in": 0, "token_cache": 0, "token_out": 0,
+                                                       "costo_usd": 0.0, "errori": {}})
+        x["richieste"] += 1
+        for k in ("token_in", "token_cache", "token_out", "costo_usd"):
+            x[k] += r.get(k) or 0
+        if r.get("errore"):
+            x["errori"][r["errore"]] = x["errori"].get(r["errore"], 0) + 1
+    for x in t.values():
+        x["costo_usd"] = round(x["costo_usd"], 10)
+    return t
+
+
+def consumi(a, _p):
+    dal = a.dal or time.strftime("%Y-%m-01", time.gmtime())
+    try:
+        datetime.date.fromisoformat(dal)
+    except ValueError:
+        sys.exit(f"llm-ctl: --dal vuole AAAA-MM-GG, non «{dal}»")
+    righe = []
+    try:
+        with open(os.path.join(config.percorsi()[1], "consumi.jsonl"), errors="replace") as f:
+            for linea in f:
+                try:
+                    r = json.loads(linea)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and str(r.get("ts", ""))[:10] >= dal and (not a.chiamante or r.get("chiamante") == a.chiamante):
+                    righe.append(r)
+    except FileNotFoundError:
+        pass
+    out = {"dal": dal, "chiamanti": totali(righe, "chiamante"), "provider": totali(righe, "provider")}
+    if a.json:
+        print(json.dumps(out, ensure_ascii=False))
+        return
+    for titolo in ("chiamanti", "provider"):
+        print(f"{titolo} dal {dal}")
+        for nome, x in sorted(out[titolo].items()):
+            errori = " ".join(f"{k}={v}" for k, v in sorted(x["errori"].items()))
+            print(f"  {nome:<40} {x['richieste']:>6} ric  in {x['token_in']:>9} cache {x['token_cache']:>9} out {x['token_out']:>9}"
+                  f"  {x['costo_usd']:>10.6f} USD  {errori}")
+
+
+def misura(_a, _p):
+    try:
+        with open(os.path.join(config.percorsi()[1], "gateway.pid")) as f:
+            pid = int(f.read().split()[0])
+        with open(f"/proc/{pid}/status") as f:
+            rss = int(re.search(r"^VmRSS:\s+(\d+)", f.read(), re.M).group(1))
+        with open(f"/proc/{pid}/stat") as f:
+            avvio = int(f.read().rsplit(")", 1)[1].split()[19])
+        with open("/proc/uptime") as f:
+            su = float(f.read().split()[0])
+    except (OSError, ValueError, IndexError, AttributeError):
+        sys.exit("llm-ctl: gateway non in esecuzione (stato/gateway.pid mancante o PID inesistente)")
+    print(json.dumps({"pid": pid, "rss_mb": round(rss / 1024, 1), "uptime_s": round(su - avvio / os.sysconf("SC_CLK_TCK"), 1)}))
+
+
+def systemctl(*args, ok=False):
+    r = subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
+    if r.returncode and not ok:
+        sys.exit(f"llm-ctl: systemctl --user {' '.join(args)} fallito: {(r.stderr or r.stdout).strip()}")
+    return r
+
+
+def su(_a, _p):
+    """Copia l'unità in ~/.config/systemd/user solo se diversa, daemon-reload, enable --now (idempotente)."""
+    src = os.path.join(config.QUI, "deploy", UNITA)
+    dst = os.path.expanduser(f"~/.config/systemd/user/{UNITA}")
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if not os.path.exists(dst) or open(src).read() != open(dst).read():
+        shutil.copyfile(src, dst)
+        systemctl("daemon-reload")
+    systemctl("enable", "--now", UNITA)
+    for _ in range(20):
+        try:
+            with urllib.request.urlopen(url() + "/health", timeout=1):
+                print(f"{UNITA} attivo su {url()}")
+                return
+        except OSError:
+            time.sleep(0.5)
+    sys.exit(f"llm-ctl: {UNITA} avviato ma {url()}/health non risponde (journalctl --user -u {UNITA})")
+
+
+def giu(_a, _p):
+    systemctl("stop", UNITA)
+    print(f"{UNITA} fermato")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], usage=__doc__.split("\n\n")[1])
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    c = sp.add_parser("chiamante").add_subparsers(dest="sub", required=True)
+    ag = c.add_parser("aggiungi")
+    ag.add_argument("nome")
+    ag.add_argument("--permessi", default="locale")
+    ag.add_argument("--budget-giorno", type=float)
+    ag.add_argument("--budget-mese", type=float)
+    ag.add_argument("--rpm", type=int)
+    ag.set_defaults(f=aggiungi)
+    rv = c.add_parser("revoca")
+    rv.add_argument("nome")
+    rv.set_defaults(f=revoca)
+    el = c.add_parser("elenca")
+    el.add_argument("--json", action="store_true")
+    el.add_argument("--tutti", action="store_true", help="anche i revocati (le righe restano nel file)")
+    el.set_defaults(f=elenca)
+    sp.add_parser("stato").set_defaults(f=stato)
+    ck = sp.add_parser("chiavi").add_subparsers(dest="sub", required=True)
+    ck.add_parser("stato").set_defaults(f=chiavi_stato)
+    sp.add_parser("ricarica").set_defaults(f=ricarica)
+    co = sp.add_parser("consumi")
+    co.add_argument("--chiamante")
+    co.add_argument("--dal")
+    co.add_argument("--json", action="store_true")
+    co.set_defaults(f=consumi)
+    sp.add_parser("misura").set_defaults(f=misura)
+    sp.add_parser("url").set_defaults(f=lambda *_: print(url()))
+    sp.add_parser("su").set_defaults(f=su)
+    sp.add_parser("giu").set_defaults(f=giu)
+    a = ap.parse_args()
+    try:
+        a.f(a, config.percorsi()[0])
+    except config.ErroreConfig as e:
+        sys.exit(f"llm-ctl: {e}")
+
+
+if __name__ == "__main__":
+    main()

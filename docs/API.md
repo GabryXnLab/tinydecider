@@ -1,0 +1,159 @@
+# API
+
+Due superfici, due porte:
+
+- **Router** `http://<host>:11435` — OpenAI/Anthropic-compatibile (`llama-swap`).
+- **System One** `http://<host>:11436` — decisioni tipizzate (`system-one`).
+
+## Autenticazione
+
+- Router: nessuna per default (config `llama-swap`). Esponi solo su rete fidata o aggiungi auth nel router.
+- System One: se `SYSTEM_ONE_API_KEY` è impostata, ogni richiesta deve avere
+  `Authorization: Bearer <chiave>`.
+
+---
+
+## System One Gateway (`:11436`)
+
+### `POST /v1/systemone`
+
+**Request**
+
+```json
+{
+  "model": "decider-2b",
+  "state": { "ticket": "I was charged twice. Refund today." },
+  "questions": {
+    "refund_requested": { "type": "noul", "instructions": "Does the customer request a refund?" },
+    "department": {
+      "type": "choice",
+      "instructions": "Which team should handle this?",
+      "criteria": { "billing": "Charges, invoices, refunds", "shipping": "Delivery status", "other": null }
+    },
+    "urgency": {
+      "type": "score",
+      "instructions": "How urgent is the request?",
+      "criteria": ["can wait", "this week", "today"]
+    }
+  }
+}
+```
+
+- `state`: stringa, oggetto o array JSON.
+- `questions`: mappa id → domanda.
+- `model`: opzionale (default `DEFAULT_MODEL` = `decider-2b`, alias accettati). Un modello non in
+  catalogo restituisce `400`.
+
+**Primitive**
+
+| type | criteri | risposta |
+|---|---|---|
+| `noul` | `{true: desc, false: desc}` opzionale | `noul` (P(sì), 0–1) |
+| `choice` | `{nome: descrizione \| null}` (max 26) | `choice`, `confidence`, `probabilities` |
+| `score` | `[livello0, livello1, …]` (2–10) | `score` (atteso), `confidence`, `legend`, `probabilities` |
+
+**Response**
+
+```json
+{
+  "model": "decider-2b",
+  "answers": {
+    "refund_requested": { "type": "noul", "noul": 0.9947 },
+    "department": { "type": "choice", "choice": "billing", "confidence": 0.9991,
+                    "probabilities": { "billing": 0.9991, "shipping": 0.0003, "other": 0.0007 } },
+    "urgency": { "type": "score", "score": 1.993, "confidence": 0.9964,
+                 "legend": { "0": "can wait", "1": "this week", "2": "today" },
+                 "probabilities": { "0": 0.003, "1": 0.0003, "2": 0.9964 } }
+  },
+  "usage": { "input_tokens": 42, "output_tokens": 0, "cached_tokens": 133,
+             "backend": "native", "latency_ms": 540.0 }
+}
+```
+
+**`usage`**
+
+| campo | significato |
+|---|---|
+| `input_tokens` | token effettivamente decodificati dal modello per questa richiesta |
+| `output_tokens` | sempre `0` (nessun testo generato) |
+| `cached_tokens` | token riusati da una cache (prefisso delle domande sul motore nativo, prompt cache di llama-server) |
+| `backend` | `native` (motore decisionale) o `llama-swap` (router, anche come fallback) |
+| `latency_ms` | tempo totale nel gateway, attesa in coda inclusa |
+
+`input_tokens`/`output_tokens` sono gli unici campi garantiti dal formato TypeSafe; gli altri sono
+aggiunte e i client devono ignorare i campi che non conoscono.
+
+**Errori** (`{"error": "..."}`)
+
+| codice | quando |
+|---|---|
+| `400` | body JSON non valido, `state`/`questions` mancanti, domanda malformata (tipo non supportato, criteri mancanti o del tipo sbagliato, >26 opzioni), modello sconosciuto, stato oltre il contesto del motore (8192 token) |
+| `401` | API key errata |
+| `502` | backend di inferenza irraggiungibile o in errore |
+| `504` | timeout del backend (`HTTP_TIMEOUT`, default 600 s) |
+
+**Concorrenza**: con il motore nativo tutte le domande di una richiesta sono lette in un solo
+passaggio e le richieste sono servite una alla volta in coda FIFO (la CPU è già satura da una
+richiesta). Sul percorso llama-swap le domande vanno in parallelo fino a `Q_CONCURRENCY` chiamate e
+le richieste concorrenti sullo stesso modello vengono accorpate da llama-server (`parallel`).
+
+**Semantica sul motore nativo (decider-2b)**: il prompt è quello nativo del decider v10: `noul`
+viene presentato come opzioni `no`/`yes`, ogni livello di `score` è valutato isolatamente
+("Proposed answer: … Does the proposed answer fit?") e le idoneità sono normalizzate. Il formato
+della risposta è identico a quello del percorso llama-swap.
+
+### `GET /health`
+
+`{"status":"ok","engine":{"status":"ok","http_status":200,"latency_ms":3.1}}`. Risponde sempre 200 finché il
+gateway è vivo; se il motore nativo non risponde entro 2 s `status` diventa `"degraded"` ed `engine.status`
+`"unreachable"` (con `error`) o `"error"` (con `http_status`): le richieste vanno ancora a buon fine, ma ricadono
+su llama-swap (~3 s invece di ~0,7 s a richiesta).
+
+### `GET /v1/models`
+
+Proxy di `/v1/models` del router (elenco modelli + metadati del catalogo).
+
+### Compatibilità SDK TypeSafe
+
+Il gateway parla il formato wire di TypeSafe. Gli SDK ufficiali possono puntarlo via base URL:
+
+```bash
+TYPESAFE_BASE_URL=http://<host>:11436 TYPESAFE_API_KEY=qualsiasi \
+python -c "from typesafe_sdk import Noul, TypeSafeClient; ..."
+```
+
+---
+
+## Router (`:11435`) — endpoint principali
+
+| Metodo | Path | Descrizione |
+|---|---|---|
+| POST | `/v1/chat/completions` | chat (streaming incluso) |
+| POST | `/v1/completions` | completions |
+| POST | `/v1/embeddings` | embeddings (modelli con `--embedding`) |
+| POST | `/v1/rerank`, `/reranking` | rerank |
+| GET | `/v1/models` | elenco modelli |
+| GET | `/running` | modelli attualmente in RAM |
+| POST | `/api/models/unload` | scarica tutti i modelli dalla RAM |
+| POST | `/api/models/unload/:id` | scarica un modello |
+| GET | `/ui` | web UI (playground, statistiche, log) |
+| GET | `/health` | salute del router |
+| GET | `/metrics` | metriche Prometheus |
+
+Esempio chat:
+
+```bash
+curl -s localhost:11435/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model": "qwen3.5-4b",
+  "messages": [{"role": "user", "content": "Riassumi in una frase."}],
+  "stream": false
+}'
+```
+
+Comandi utili:
+
+```bash
+curl -s localhost:11435/running | python3 -m json.tool   # cosa è in RAM
+curl -s -X POST localhost:11435/api/models/unload        # libera la RAM
+curl -Ns  localhost:11435/logs/stream                     # log live
+```

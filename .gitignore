@@ -1,0 +1,10 @@
+models/
+config/rendered/
+.env
+*.log
+__pycache__/
+*.pyc
+.DS_Store
+.venv/
+data/
+config/gateway.yaml

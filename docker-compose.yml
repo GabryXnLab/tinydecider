@@ -1,0 +1,100 @@
+# =============================================================================
+# ai-stack — esecutore di modelli AI generalizzato, containerizzato.
+#
+# - llama-swap: router/esecutore. Carica on-demand i modelli GGUF, li scarica
+#   dalla RAM dopo `ttl` di inattività, espone API OpenAI/Anthropic-compatibili.
+# - system-one: gateway decisionale tipizzato (noul/choice/score) stile Jev,
+#   che riusa gli stessi modelli serviti da llama-swap.
+#
+# La config dei modelli è GENERATA da config/models.yaml -> make render.
+# =============================================================================
+name: ai-stack
+
+services:
+  llama-swap:
+    image: ghcr.io/mostlygeek/llama-swap:cpu
+    container_name: ai-llama-swap
+    restart: unless-stopped
+    command:
+      - "-config"
+      - "/etc/llama-swap/llama-swap.yaml"
+      - "-watch-config"
+      - "-listen"
+      - "0.0.0.0:8080"
+    ports:
+      - "${ROUTER_BIND:-127.0.0.1}:${ROUTER_PORT:-11435}:8080"
+    volumes:
+      - ./models:/models
+      - ./config/rendered:/etc/llama-swap:ro
+    environment:
+      LLAMA_ARG_HOST: "127.0.0.1"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Motore decisionale nativo (libllama + shim C) per i modelli con `backend: native`.
+  # Solo rete interna: nessuna porta pubblicata sull'host.
+  decision-engine:
+    build:
+      context: ./services/decision-engine
+    container_name: ai-decision-engine
+    restart: unless-stopped
+    volumes:
+      - ./models:/models:ro
+    environment:
+      DECIDER_GGUF: "/models/${NATIVE_MODEL:-decider-2b/decider-2b-q8_0.gguf}"
+      DECIDER_THREADS: "${NATIVE_THREADS:-4}"
+      DECIDER_CTX: "8192"
+      DECIDER_SEQ: "16"
+      DECIDER_MMAP: "0"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  system-one:
+    build:
+      context: ./services/system-one
+    container_name: ai-system-one
+    restart: unless-stopped
+    ports:
+      - "${SYSTEMONE_BIND:-127.0.0.1}:${SYSTEMONE_PORT:-11436}:8080"
+    volumes:
+      - ./config/rendered:/etc/ai-stack:ro
+    environment:
+      LLAMA_SWAP_URL: "http://llama-swap:8080"
+      DECISION_ENGINE_URL: "http://decision-engine:8080"
+      DEFAULT_MODEL: "${DEFAULT_MODEL:-decider-2b}"
+      SYSTEM_ONE_API_KEY: "${SYSTEM_ONE_API_KEY:-}"
+      Q_CONCURRENCY: "${Q_CONCURRENCY:-8}"
+      CATALOG_JSON: "/etc/ai-stack/models.json"
+    depends_on:
+      llama-swap:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:8080/health')\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

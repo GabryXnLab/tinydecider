@@ -1,0 +1,46 @@
+{
+  "answers": {
+    "refund": {
+      "confidence": 0.99,
+      "noul": 0.99,
+      "type": "noul"
+    },
+    "team": {
+      "confidence": 0.9947618731657245,
+      "choice": "billing",
+      "probabilities": {
+        "other": 0.0013338456686427923,
+        "shipping": 0.002311727117981072,
+        "technical": 0.0015925540476516996,
+        "billing": 0.9947618731657245
+      },
+      "type": "choice"
+    },
+    "urgency": {
+      "confidence": 0.9091963743163896,
+      "score": 1.8946773363657292,
+      "probabilities": {
+        "0": 0.014519037950660207,
+        "1": 0.07628458773295022,
+        "2": 0.9091963743163896
+      },
+      "legend": {
+        "1": "within this week",
+        "0": "can wait",
+        "2": "today"
+      },
+      "type": "score"
+    }
+  },
+  "usage": {
+    "total_tokens": 243,
+    "total_input_tokens": 243,
+    "input_tokens_by_modality": [
+      {
+        "modality": "text",
+        "tokens": 243
+      }
+    ],
+    "total_output_tokens": 0
+  }
+}

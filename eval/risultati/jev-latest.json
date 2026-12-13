@@ -1,0 +1,35 @@
+[
+  {
+    "model": "jev-latest",
+    "cold_s": null,
+    "first_s": 0.45,
+    "acc": {
+      "all": "84/88",
+      "ticket": "23/24",
+      "en": "45/48",
+      "it": "39/40",
+      "ci": "15/16",
+      "expense": "16/16",
+      "route": "16/16",
+      "alert": "14/16"
+    },
+    "acc_all": 0.9545,
+    "nll": 0.1184,
+    "brier": 0.0357,
+    "lat_p50": 0.165,
+    "lat_p95": 0.206,
+    "lat_mean": 0.168,
+    "usage_example": {
+      "input_tokens": 393,
+      "output_tokens": 33,
+      "cached_tokens": 0
+    },
+    "mistakes": [
+      "#6 ticket.team: atteso 'shipping', risposta {\"type\": \"choice\", \"choice\": \"billing\", \"confidence\": 0.65, \"probabilities\": {\"billing\": 0.74, \"shipping\": 0.25, \"technical\": 0.0, \"other\": 0.01}}",
+      "#13 ci.transient: atteso True, risposta {\"type\": \"noul\", \"noul\": 0.13}",
+      "#34 alert.page: atteso False, risposta {\"type\": \"noul\", \"noul\": 0.59}",
+      "#39 alert.page: atteso False, risposta {\"type\": \"noul\", \"noul\": 0.75}"
+    ],
+    "errori": []
+  }
+]

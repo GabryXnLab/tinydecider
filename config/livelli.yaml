@@ -1,0 +1,22 @@
+# Politica dei livelli d'urgenza di System One (handoff/decisioni-a-livelli, ARCHITETTURA §8).
+# Fonte di verità: `make render` la convalida e scrive config/rendered/livelli.json; poi
+# `docker compose restart system-one`. Un fornitore senza chiave nell'ambiente è «non configurato».
+versione: 1
+urgente:
+  catena: [gemini-decision-1, jev-latest]   # ordine confermato dall'eval (dl-04, dl-06)
+  budget_ms: 1500
+  tentativo_ms: 700
+fornitori:
+  gemini-decision-1: {tipo: gemini_decision, base: "https://generativelanguage.googleapis.com", chiave_env: GEMINI_API_KEY, rpm: 200, rpd: 10000, tpm: 50000}
+  jev-latest:        {tipo: jev, base: "https://api.typesafe.ai", chiave_env: TYPESAFE_API_KEY}
+batch:
+  modello: elephant-1
+  scadenza_s: 129600
+  esiti_giorni: 7
+  carico_max: 8
+colab:
+  finestra_utc: "04:00"      # la legge Iris per `next_window_at`; l'orario vero è nell'automazione di Iris
+  max_min: 60
+  lotto: 500
+  cu_min: 5
+  cu_avviso: 60

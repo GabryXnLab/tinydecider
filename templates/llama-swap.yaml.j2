@@ -1,0 +1,61 @@
+# =============================================================================
+# AUTOGENERATO da scripts/models.py — NON modificare a mano.
+# Modifica config/models.yaml e lancia: make render
+# =============================================================================
+healthCheckTimeout: {{ runtime.health_check_timeout }}
+logLevel: info
+logToStdout: proxy
+metricsMaxInMemory: 1000
+unloadTimeout: {{ runtime.unload_timeout }}
+
+models:
+{% for m in models %}
+  {{ m.id | tojson }}:
+    name: {{ m.name | tojson }}
+    description: {{ m.description | tojson }}
+    cmd: |
+{{ m.cmd }}
+    ttl: {{ m.ttl }}
+{% if m.aliases %}
+    aliases:
+{% for a in m.aliases %}
+      - {{ a | tojson }}
+{% endfor %}
+{% endif %}
+    metadata:
+      kind: {{ m.kind | tojson }}
+      hf_repo: {{ m.hf_repo | tojson }}
+      hf_file: {{ m.hf_file | tojson }}
+{% endfor %}
+{% set resident = models | selectattr("resident") | map(attribute="id") | list %}
+{% if resident %}
+
+# Modelli residenti: gruppo persistente, non scaricato dagli swap degli altri modelli.
+routing:
+  router:
+    use: group
+    settings:
+      groups:
+        "resident":
+          swap: false
+          exclusive: false
+          persistent: true
+          members:
+{% for mid in resident %}
+            - {{ mid | tojson }}
+{% endfor %}
+        "on-demand":
+          swap: true
+          exclusive: false
+          members:
+{% for m in models if not m.resident %}
+            - {{ m.id | tojson }}
+{% endfor %}
+
+hooks:
+  on_startup:
+    preload:
+{% for mid in resident %}
+      - {{ mid | tojson }}
+{% endfor %}
+{% endif %}

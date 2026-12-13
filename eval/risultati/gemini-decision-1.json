@@ -1,0 +1,34 @@
+[
+  {
+    "model": "gemini-decision-1",
+    "cold_s": null,
+    "first_s": 0.59,
+    "acc": {
+      "all": "85/88",
+      "ticket": "23/24",
+      "en": "46/48",
+      "it": "39/40",
+      "ci": "14/16",
+      "expense": "16/16",
+      "route": "16/16",
+      "alert": "16/16"
+    },
+    "acc_all": 0.9659,
+    "nll": 0.1491,
+    "brier": 0.0382,
+    "lat_p50": 0.208,
+    "lat_p95": 0.322,
+    "lat_mean": 0.229,
+    "usage_example": {
+      "input_tokens": 213,
+      "output_tokens": 0,
+      "cached_tokens": 0
+    },
+    "mistakes": [
+      "#6 ticket.team: atteso 'shipping', risposta {\"type\": \"choice\", \"choice\": \"billing\", \"confidence\": 0.6284251144739743, \"probabilities\": {\"other\": 0.0362092255331692, \"technical\": 0.003508941066684354, \"shipping\": 0.3318567189261721, \"billing\": 0.6284251144739743}}",
+      "#11 ci.transient: atteso True, risposta {\"type\": \"noul\", \"noul\": 0.2964904113883158}",
+      "#13 ci.transient: atteso True, risposta {\"type\": \"noul\", \"noul\": 0.01}"
+    ],
+    "errori": []
+  }
+]

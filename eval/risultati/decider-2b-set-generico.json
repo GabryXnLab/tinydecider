@@ -1,0 +1,40 @@
+[
+  {
+    "model": "decider-2b",
+    "cold_s": null,
+    "first_s": 20.25,
+    "acc": {
+      "all": "81/88",
+      "ticket": "23/24",
+      "en": "42/48",
+      "it": "39/40",
+      "ci": "13/16",
+      "expense": "15/16",
+      "route": "16/16",
+      "alert": "14/16"
+    },
+    "acc_all": 0.9205,
+    "nll": 0.2232,
+    "brier": 0.0723,
+    "lat_p50": 5.281,
+    "lat_p95": 12.51,
+    "lat_mean": 6.163,
+    "usage_example": {
+      "input_tokens": 78,
+      "output_tokens": 0,
+      "cached_tokens": 146,
+      "backend": "native",
+      "latency_ms": 4646.0
+    },
+    "mistakes": [
+      "#1 ticket.urgency: atteso 0, risposta {\"type\": \"score\", \"score\": 1.142562, \"confidence\": 0.446533, \"legend\": {\"0\": \"can wait\", \"1\": \"within this week\", \"2\": \"today\"}, \"probabilities\": {\"0\": 0.205453, \"1\": 0.446533, \"2\": 0.348015}}",
+      "#10 ci.transient: atteso True, risposta {\"type\": \"noul\", \"noul\": 0.213471}",
+      "#11 ci.transient: atteso True, risposta {\"type\": \"noul\", \"noul\": 0.192748}",
+      "#13 ci.transient: atteso True, risposta {\"type\": \"noul\", \"noul\": 0.235375}",
+      "#16 expense.category: atteso 'groceries', risposta {\"type\": \"choice\", \"choice\": \"utilities\", \"confidence\": 0.335045, \"probabilities\": {\"groceries\": 0.130178, \"restaurants\": 0.079813, \"transport\": 0.149872, \"utilities\": 0.335045, \"subscriptions\": 0.038489, \"health\": 0.018564, \"other\": 0.248038}}",
+      "#37 alert.severity: atteso 0, risposta {\"type\": \"score\", \"score\": 0.662027, \"confidence\": 0.47634, \"legend\": {\"0\": \"informational, no action needed\", \"1\": \"warning, look at it during working hours\", \"2\": \"critical, service impacted now\"}, \"probabilities\": {\"0\": 0.430817, \"1\": 0.47634, \"2\": 0.092843}}",
+      "#39 alert.severity: atteso 1, risposta {\"type\": \"score\", \"score\": 1.517609, \"confidence\": 0.555904, \"legend\": {\"0\": \"informational, no action needed\", \"1\": \"warning, look at it during working hours\", \"2\": \"critical, service impacted now\"}, \"probabilities\": {\"0\": 0.038296, \"1\": 0.4058, \"2\": 0.555904}}"
+    ],
+    "errori": []
+  }
+]

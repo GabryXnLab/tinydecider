@@ -1,0 +1,97 @@
+# =============================================================================
+# Catalogo modelli — FONTE DI VERITÀ dello stack.
+#
+# Da qui vengono generati:
+#   - config/rendered/llama-swap.yaml   (config dell'esecutore, via `make render`)
+#   - models/<id>/                       (i GGUF, via `make pull MODEL=<id>`)
+#
+# Per aggiungere un modello: aggiungi una voce sotto `models:` e lancia
+#   make pull MODEL=<id> && make render && make up
+# =============================================================================
+
+defaults:
+  threads: 4          # core CPU totali su questa macchina
+  ctx: 8192           # contesto di default
+  parallel: 2         # slot di continuous batching (richieste concorrenti sullo stesso modello)
+  ttl: 1800           # secondi di inattività prima che llama-swap scarichi il modello dalla RAM
+  n_predict: -1       # -1 = il client decide max_tokens
+  decision_temperature: 1.0  # temperature scaling delle probabilità decisionali (1.0 = nessuno)
+
+# Parametri globali dell'esecutore (llama-swap).
+runtime:
+  llama_server: /app/llama-server   # path del binario dentro l'immagine ufficiale
+  models_dir: /models               # mount point dei GGUF nel container
+  health_check_timeout: 600         # attesa max avvio del modello (CPU con modelli grandi)
+  unload_timeout: 15                # secondi per un unload graceful
+
+models:
+  - id: qwen3.5-4b
+    name: "Qwen3.5 4B Instruct (Q4_K_M)"
+    description: "Generalista chat + decisioni, multilingua."
+    kind: chat
+    hf_repo: bartowski/Qwen_Qwen3.5-4B-GGUF
+    hf_file: Qwen_Qwen3.5-4B-Q4_K_M.gguf
+    ctx: 16384
+    parallel: 4
+    ttl: 1800
+    aliases: [qwen, default]
+    prompt_mode: chat
+    prompt_template: jev
+    decision_kwargs: {enable_thinking: false}
+
+  - id: qwen3.5-0.8b
+    name: "Qwen3.5 0.8B (Q4_K_M)"
+    description: "Modello leggerissimo per task rapidi e alto parallelismo."
+    kind: chat
+    hf_repo: bartowski/Qwen_Qwen3.5-0.8B-GGUF
+    hf_file: Qwen_Qwen3.5-0.8B-Q4_K_M.gguf
+    ctx: 8192
+    parallel: 4
+    ttl: 900
+    aliases: [tiny]
+    prompt_mode: chat
+    prompt_template: jev
+    decision_kwargs: {enable_thinking: false}
+
+  - id: decider-2b
+    name: "Decider 2B v10 (Q8_0)"
+    description: "Specialista decisionale calibrato (noul/choice/score), stile Jev. Inglese."
+    kind: decision
+    hf_repo: cosetoenor/decider-2b-GGUF
+    hf_file: decider-2b-q8_0.gguf
+    ctx: 8192
+    parallel: 4
+    ttl: 900
+    # Residente nel motore nativo (sempre in RAM, fuori da llama-swap): qui è solo il fallback,
+    # caricato on-demand. Con `backend: llama-swap` rimettere `resident: true`.
+    resident: false
+    # Su ARM i pesi Q8_0 vengono riorganizzati per i kernel dotprod: senza mmap resta una sola copia.
+    mmap: false
+    aliases: [decider]
+    prompt_mode: raw
+    prompt_template: decider
+    decision_kwargs: {}
+    # Temperatura di calibrazione del modello (decider_config.json, layout state-first).
+    decision_temperature: 1.30
+    # Le decisioni passano dal motore nativo (services/decision-engine): tutte le domande di una
+    # richiesta in un solo passaggio. Se non risponde, fallback su llama-swap.
+    backend: native
+    native:
+      # schema_first: il prefisso delle domande è in cache, ogni richiesta decodifica solo lo stato.
+      # Sul set eval/: stessa accuratezza di state_first (81/88), 3x più veloce, NLL 0,224 vs 0,207.
+      layout: schema_first    # state_first | state_packed | schema_first (vedi docs/ARCHITECTURE.md)
+      temperature: 1.18       # 1.30 state-first, 1.18 schema-first (decider_config.json)
+
+  - id: jevstyle-2b
+    name: "Jev-Style Qwen3.5 2B (Q4_K_M)"
+    description: "Decision model GGUF nativo, calibrazione ECE 0.017."
+    kind: decision
+    hf_repo: chaoliangUNSW/Jev-Style-Qwen3.5-2B-Decision-GGUF
+    hf_file: Jev-Style-Qwen3.5-2B-Decision-Q4_K_M.gguf
+    ctx: 8192
+    parallel: 4
+    ttl: 1800
+    aliases: [jevstyle]
+    prompt_mode: chat
+    prompt_template: jev
+    decision_kwargs: {}

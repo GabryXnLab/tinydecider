@@ -1,0 +1,34 @@
+[
+  {
+    "model": "elephant-1",
+    "cold_s": null,
+    "first_s": 44.61,
+    "acc": {
+      "all": "84/88",
+      "ticket": "23/24",
+      "en": "46/48",
+      "it": "38/40",
+      "ci": "14/16",
+      "expense": "15/16",
+      "route": "16/16",
+      "alert": "16/16"
+    },
+    "acc_all": 0.9545,
+    "nll": 0.2128,
+    "brier": 0.0625,
+    "lat_p50": 0.431,
+    "lat_p95": 0.571,
+    "lat_mean": 0.456,
+    "usage_example": {
+      "input_tokens": 352,
+      "output_tokens": 0
+    },
+    "mistakes": [
+      "#6 ticket.team: atteso 'shipping', risposta {\"type\": \"choice\", \"choice\": \"billing\", \"probabilities\": {\"billing\": 0.7871717245726382, \"shipping\": 0.19596570740827468, \"technical\": 0.005040750736883797, \"other\": 0.011821817282203474}, \"confidence\": 0.7162289660968509}",
+      "#11 ci.transient: atteso True, risposta {\"type\": \"noul\", \"noul\": 0.10737347678731439}",
+      "#13 ci.transient: atteso True, risposta {\"type\": \"noul\", \"noul\": 0.06397822601787873}",
+      "#16 expense.category: atteso 'groceries', risposta {\"type\": \"choice\", \"choice\": \"restaurants\", \"probabilities\": {\"groceries\": 0.1630199088449696, \"restaurants\": 0.21837037410482021, \"transport\": 0.14422977342583773, \"utilities\": 0.06980814478569705, \"subscriptions\": 0.06173006253675295, \"health\": 0.16744698054454102, \"other\": 0.17539475575738148}, \"confidence\": 0.08809876978895692}"
+    ],
+    "errori": []
+  }
+]

@@ -1,0 +1,64 @@
+# Modello della configurazione del gateway LLM. Copialo in config/gateway.yaml (ignorato da git: lì stanno i percorsi
+# reali delle tue chiavi). Solo percorsi dei file delle chiavi, mai valori.
+versione: 1
+ascolto: {host: 127.0.0.1, porta: 11437}
+timeout: {connessione_s: 5, primo_byte_s: 60, totale_s: 600}
+pausa_chiave_s: 60
+predefinito_systemone: decider
+
+provider:
+  locale:
+    permesso: locale
+    formati: {openai: "http://127.0.0.1:11435/v1"}
+    chiavi: []
+  systemone:
+    permesso: locale
+    formati: {systemone: "http://127.0.0.1:11436"}
+    chiavi: []
+    timeout: {primo_byte_s: 30}
+  deepseek:
+    permesso: deepseek
+    formati:
+      openai: "https://api.deepseek.com"
+      anthropic: "https://api.deepseek.com/anthropic"
+    chiavi: ["env:~/.config/llm-gateway/keys.env:DEEPSEEK_API_KEY"]
+    timeout: {primo_byte_s: 120}
+  gemini:
+    permesso: gemini
+    formati:
+      gemini: "https://generativelanguage.googleapis.com"
+      openai: "https://generativelanguage.googleapis.com/v1beta/openai"
+    chiavi:
+      - "file:~/.config/llm-gateway/gemini-keys.conf"
+      - "env:~/.config/llm-gateway/keys.env:GEMINI_API_KEY"
+      - "env:~/.config/llm-gateway/keys.env:GOOGLE_API_KEY"
+  jev:
+    permesso: jev
+    formati: {systemone: "https://api.typesafe.ai"}
+    chiavi: ["env:~/.config/llm-gateway/keys.env:TYPESAFE_API_KEY"]
+    timeout: {primo_byte_s: 5}
+
+picco_deepseek: &picco_ds
+  {fasce: ["01:00-04:00", "06:00-10:00"], giorni: [1, 2, 3, 4, 5], fattore_fuori: 0.5}
+
+modelli:
+  locale/decider-2b:        {prezzo: {ingresso: 0, cache: 0, uscita: 0}}
+  systemone/decider-2b:     {prezzo: {ingresso: 0, cache: 0, uscita: 0}}
+  deepseek/deepseek-flash:  {prezzo: {ingresso: 0.30, cache: 0.006, uscita: 1.20}, picco: *picco_ds, fonte: "https://api-docs.deepseek.com/quick_start/pricing (2026-11-14)"}
+  deepseek/deepseek-v4-pro: {prezzo: {ingresso: 1.32, cache: 0.044, uscita: 3.96}, picco: *picco_ds, fonte: "https://api-docs.deepseek.com/quick_start/pricing (2026-11-14)"}
+  gemini/gemini-3.5-flash-lite:  {prezzo: {ingresso: 0.30, cache: 0.03, uscita: 2.50}, fonte: "https://aistudio.google.com/docs/pricing (2026-11-16), a pagamento"}
+  jev/jev-latest:           {prezzo: {ingresso: 0.05, cache: 0.05, uscita: 0}, fonte: "listino del fornitore (verificare prima dell'uso)"}
+  jev/jev-preview:          {prezzo: {ingresso: 0.05, cache: 0.05, uscita: 0}, fonte: "listino del fornitore (verificare prima dell'uso)"}
+
+alias:
+  locale:       [locale/decider-2b]
+  flash:        [deepseek/deepseek-flash, gemini/gemini-3.5-flash-lite]
+  pro:          [deepseek/deepseek-v4-pro, deepseek/deepseek-flash]
+  gemini-flash: [gemini/gemini-3.5-flash-lite]
+  decider:      [systemone/decider-2b, jev/jev-latest]
+  # Nomi nativi di DeepSeek, solo-DeepSeek (nessun ripiego su Gemini: `thinking` e `strict` sono campi suoi): per i client
+  # che hanno il modello nel codice (Athena, Ludus) e cambiano solo URL e chiave (pronoia RS-39).
+  deepseek-flash:   [deepseek/deepseek-flash]
+  deepseek-v4-pro:  [deepseek/deepseek-v4-pro]
+  jev-latest:   [jev/jev-latest]
+  jev-preview:  [jev/jev-preview]

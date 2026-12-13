@@ -1,0 +1,136 @@
+"""Registro dei consumi, costo e budget del gateway (pronoia P6, p6-07; contratto: PROGETTO.md §Budget e consumi).
+
+Una riga JSONL per richiesta autenticata in stato/consumi.jsonl, scritta con un solo os.write in O_APPEND: nel loop di
+asyncio non c'è un await fra la costruzione della riga e la scrittura, quindi due righe non si mescolano (e una richiesta
+annullata scrive comunque la sua). Mai contenuto, mai chiavi, mai testo dei provider: solo numeri e tipi di errore.
+"""
+import collections
+import datetime
+import json
+import logging
+import math
+import os
+import time
+
+log = logging.getLogger("llm-gateway")
+RIFIUTATE_PRIMA = ("gateway_budget", "gateway_permission", "gateway_model")   # non contano nel minuto
+CAMPI = ("ts", "chiamante", "formato", "alias", "provider", "modello", "chiave", "stato", "token_in", "token_cache",
+         "token_out", "costo_usd", "ms", "ripiego", "stream", "errore")
+
+
+def _utc(t):
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc)
+
+
+def _minuti(hhmm):
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def fuori_picco(picco, t):
+    """True se l'istante t (epoch) cade fuori dalle fasce o in un giorno non elencato di `picco` (None = sempre in picco)."""
+    if not picco:
+        return False
+    d = _utc(t)
+    if d.isoweekday() not in picco.get("giorni", range(1, 8)):
+        return True
+    adesso = d.hour * 60 + d.minute
+    for fascia in picco.get("fasce", []):
+        a, b = (_minuti(x) for x in fascia.split("-"))
+        if (a <= adesso < b) if a <= b else (adesso >= a or adesso < b):
+            return False
+    return True
+
+
+def costo(cfg, provider, modello, usage, t):
+    """USD di una richiesta iniziata all'istante t: (in × ingresso + cache × cache + out × uscita) / 10⁶, × fattore_fuori."""
+    m = cfg["modelli"].get(f"{provider}/{modello}")
+    if not m or not usage:
+        return 0.0
+    p = m["prezzo"]
+    c = (usage[0] * p["ingresso"] + usage[1] * p["cache"] + usage[2] * p["uscita"]) / 1e6
+    if fuori_picco(m["picco"], t):
+        c *= float(m["picco"].get("fattore_fuori", 1))
+    return c
+
+
+def riga_json(r):
+    return json.dumps({k: r[k] for k in CAMPI}, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
+class Consumi:
+    def __init__(self, cfg, percorso):
+        self.cfg, self.percorso = cfg, percorso
+        self.giorni = collections.defaultdict(float)   # (chiamante, "AAAA-MM-GG") → USD
+        self.mesi = collections.defaultdict(float)     # (chiamante, "AAAA-MM") → USD
+        self.minuto = collections.defaultdict(collections.deque)   # chiamante → istanti delle richieste accettate
+        self.fd = None
+        self.ricostruisci()
+
+    def ricostruisci(self):
+        """Spesa del mese corrente e richieste dell'ultimo minuto dal registro (righe rotte o di altri mesi si saltano)."""
+        ora = time.time()
+        mese = _utc(ora).strftime("%Y-%m")
+        try:
+            f = open(self.percorso, errors="replace")
+        except OSError:
+            return
+        with f:
+            for linea in f:
+                if not linea.startswith('{"ts":"' + mese):
+                    continue
+                try:
+                    r = json.loads(linea)
+                    ts = datetime.datetime.strptime(r["ts"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=datetime.timezone.utc)
+                    self.somma(r["chiamante"], r["ts"][:10], float(r["costo_usd"]))
+                    if ora - ts.timestamp() < 60 and r.get("errore") not in RIFIUTATE_PRIMA:
+                        self.minuto[r["chiamante"]].append(ts.timestamp())
+                except (ValueError, KeyError, TypeError):
+                    continue
+
+    def somma(self, chiamante, giorno, usd):
+        self.giorni[(chiamante, giorno)] += usd
+        self.mesi[(chiamante, giorno[:7])] += usd
+
+    def spesa(self, chiamante, t=None):
+        g = _utc(t or time.time()).strftime("%Y-%m-%d")
+        return self.giorni[(chiamante, g)], self.mesi[(chiamante, g[:7])]
+
+    def controlla(self, nome, voce, t=None):
+        """None se la richiesta può partire (e la conta nel minuto), altrimenti (secondi di retry-after) del primo limite superato."""
+        t = t or time.time()
+        coda = self.minuto[nome]
+        while coda and t - coda[0] >= 60:
+            coda.popleft()
+        rpm = voce.get("rpm")
+        if rpm is not None and len(coda) >= rpm:
+            return max(1, math.ceil(coda[0] + 60 - t))
+        g, m = self.spesa(nome, t)
+        d = _utc(t)
+        if voce.get("budget_giorno_usd") is not None and g >= voce["budget_giorno_usd"]:
+            domani = (d + datetime.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            return max(1, math.ceil(domani.timestamp() - t))
+        if voce.get("budget_mese_usd") is not None and m >= voce["budget_mese_usd"]:
+            primo = (d.replace(day=28) + datetime.timedelta(days=4)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            return max(1, math.ceil(primo.timestamp() - t))
+        coda.append(t)
+        return None
+
+    def scrivi(self, nome, formato, alias, t0, ms, stato, errore, esito=None, ripiego=0):
+        """Costruisce la riga, aggiorna i contatori e la appende al registro. Un errore di scrittura si registra nel journal
+        (solo il tipo) e non fa fallire la richiesta."""
+        usage = esito.usage if esito and esito.usage else (0, 0, 0)
+        usd = costo(self.cfg, esito.provider, esito.modello, usage, t0) if esito else 0.0
+        r = {"ts": _utc(t0).strftime("%Y-%m-%dT%H:%M:%S.") + f"{int(t0 * 1000) % 1000:03d}Z", "chiamante": nome,
+             "formato": formato, "alias": alias, "provider": esito.provider if esito else None,
+             "modello": esito.modello if esito else None, "chiave": esito.chiave if esito else None, "stato": stato,
+             "token_in": usage[0], "token_cache": usage[1], "token_out": usage[2], "costo_usd": round(usd, 10),
+             "ms": ms, "ripiego": ripiego, "stream": bool(esito.stream) if esito else False, "errore": errore}
+        self.somma(nome, r["ts"][:10], usd)
+        try:
+            if self.fd is None:
+                os.makedirs(os.path.dirname(self.percorso), mode=0o700, exist_ok=True)
+                self.fd = os.open(self.percorso, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            os.write(self.fd, riga_json(r).encode())
+        except OSError as e:
+            log.error("consumi.jsonl non scritto (%s)", type(e).__name__)

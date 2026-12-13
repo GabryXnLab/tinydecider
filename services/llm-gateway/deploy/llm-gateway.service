@@ -1,0 +1,15 @@
+[Unit]
+Description=Gateway LLM unico (pronoia P6) su 127.0.0.1:11437
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/repos/ai-stack/services/llm-gateway/gateway.py --config %h/repos/ai-stack/config/gateway.yaml
+Restart=always
+RestartSec=3
+MemoryMax=400M
+# RestartSec ≥ 3 s e OOMScoreAdjust 100, il minimo per un'unità utente (user@1001 ha 100). Pronoia P8, docs/p8/TENUTA.md.
+OOMScoreAdjust=100
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
