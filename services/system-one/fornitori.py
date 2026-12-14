@@ -7,6 +7,7 @@ Forme delle risposte fissate dalle chiamate vere in `tests/fixture/` (2026-12-11
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from typing import Any
@@ -34,7 +35,7 @@ class Errore(Exception):
 
 
 def configurato(cfg: dict) -> bool:
-    return bool(os.environ.get(cfg["chiave_env"]))
+    return bool(os.environ.get(cfg.get("chiave_env") or ""))
 
 
 def _chiave(cfg: dict) -> str:
@@ -99,22 +100,45 @@ async def jev(http: httpx.AsyncClient, cfg: dict, modello: str, state: Any, spec
         {"model": modello, "state": state, "questions": _questions(specs)},
         timeout_s,
     )
+    answers = _risposte(specs, data)
     u = data.get("usage") or {}
     usage = {"input_tokens": int(u.get("input_tokens") or 0), "output_tokens": int(u.get("output_tokens") or 0), "cached_tokens": 0}
-    return data["answers"], usage
+    return answers, usage
 
 
-def _da_gemini(qtype: str, a: dict) -> dict:
+def _numero(x: Any) -> float:
+    # NaN e infiniti farebbero fallire la risposta al client (JSONResponse li rifiuta): 500 invece del ripiego.
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+        raise ValueError("numero non valido")
+    return x
+
+
+def _risposta(spec: tuple, a: dict) -> dict:
+    """Risposta di un fornitore ricostruita nel nostro formato: solo campi noti, numeri finiti, etichette nostre."""
+    qtype, _, options = spec
     if qtype == "noul":
-        return {"type": "noul", "noul": a["noul"]}
-    probs = {str(k): v for k, v in a["probabilities"].items()}
+        return {"type": "noul", "noul": _numero(a["noul"])}
+    etichette = [label for label, _ in options]
+    probs = {str(k): _numero(v) for k, v in a["probabilities"].items()}
     if qtype == "choice":
-        return {"type": "choice", "choice": a["choice"], "confidence": a["confidence"], "probabilities": probs}
+        if a["choice"] not in etichette or not set(probs) <= set(etichette):
+            raise ValueError("scelta fuori dalle opzioni")
+        return {"type": "choice", "choice": a["choice"], "confidence": _numero(a["confidence"]), "probabilities": probs}
     legend = {str(k): a["legend"][k] for k in sorted(a["legend"], key=int)}
+    if not set(probs) <= {str(i) for i in range(len(options))} or not set(legend.values()) <= set(etichette):
+        raise ValueError("livello fuori dalle opzioni")
     return {
-        "type": "score", "score": a["score"], "confidence": a["confidence"], "legend": legend,
+        "type": "score", "score": _numero(a["score"]), "confidence": _numero(a["confidence"]), "legend": legend,
         "probabilities": {k: probs[k] for k in sorted(probs, key=int)},
     }
+
+
+def _risposte(specs: dict, data: dict) -> dict:
+    """Solo le domande chieste; una mancante o malformata è un errore del fornitore (si ripiega)."""
+    try:
+        return {qid: _risposta(spec, data["answers"][qid]) for qid, spec in specs.items()}
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise Errore("risposta con forma inattesa") from exc
 
 
 async def gemini_decision(http: httpx.AsyncClient, cfg: dict, modello: str, state: Any, specs: dict, timeout_s: float) -> tuple[dict, dict]:
@@ -131,10 +155,7 @@ async def gemini_decision(http: httpx.AsyncClient, cfg: dict, modello: str, stat
         {"model": modello, "input": entrata, "questions": _questions(specs)},
         timeout_s,
     )
-    try:
-        answers = {qid: _da_gemini(specs[qid][0], data["answers"][qid]) for qid in specs}
-    except (KeyError, TypeError, ValueError) as exc:
-        raise Errore("risposta con forma inattesa") from exc
+    answers = _risposte(specs, data)
     u = data.get("usage") or {}
     usage = {"input_tokens": int(u.get("total_input_tokens") or 0), "output_tokens": 0, "cached_tokens": 0}
     return answers, usage

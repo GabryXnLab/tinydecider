@@ -22,3 +22,15 @@ curl -fsS "${BASE_URL}/v1/systemone" "${AUTH[@]}" \
       \"urgency\": {\"type\": \"score\", \"instructions\": \"How urgent is the request?\", \"criteria\": [\"can wait\", \"this week\", \"today\"]}
     }
   }" | python3 -m json.tool
+
+echo "== /v1/systemone (X-Service-Tier: urgent, solo presenza di usage.service_tier) =="
+curl -fsS "${BASE_URL}/v1/systemone" "${AUTH[@]}" \
+  -H 'Content-Type: application/json' \
+  -H 'X-Service-Tier: urgent' \
+  -d "{
+    \"model\": \"${MODEL}\",
+    \"state\": {\"ticket\": \"The parcel for order B-207 has not arrived yet.\"},
+    \"questions\": {
+      \"delivery_issue\": {\"type\": \"noul\", \"instructions\": \"Does the customer report a delivery problem?\"}
+    }
+  }" | python3 -c 'import json,sys; u=json.load(sys.stdin).get("usage",{}); assert "service_tier" in u, "usage.service_tier assente"; print("service_tier presente")'

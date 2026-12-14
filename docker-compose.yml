@@ -84,6 +84,9 @@ services:
       SYSTEM_ONE_API_KEY: "${SYSTEM_ONE_API_KEY:-}"
       Q_CONCURRENCY: "${Q_CONCURRENCY:-8}"
       CATALOG_JSON: "/etc/ai-stack/models.json"
+      LIVELLI_JSON: "/etc/ai-stack/livelli.json"
+      TYPESAFE_API_KEY: "${TYPESAFE_API_KEY:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
     depends_on:
       llama-swap:
         condition: service_healthy

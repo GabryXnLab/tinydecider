@@ -87,7 +87,7 @@ aggiunte e i client devono ignorare i campi che non conoscono.
 
 | codice | quando |
 |---|---|
-| `400` | body JSON non valido, `state`/`questions` mancanti, domanda malformata (tipo non supportato, criteri mancanti o del tipo sbagliato, >26 opzioni), modello sconosciuto, stato oltre il contesto del motore (8192 token) |
+| `400` | `X-Service-Tier` con valore non ammesso, body JSON non valido, `state`/`questions` mancanti, domanda malformata (tipo non supportato, criteri mancanti o del tipo sbagliato, >26 opzioni), modello sconosciuto, stato oltre il contesto del motore (8192 token) |
 | `401` | API key errata |
 | `502` | backend di inferenza irraggiungibile o in errore |
 | `504` | timeout del backend (`HTTP_TIMEOUT`, default 600 s) |
@@ -101,6 +101,27 @@ le richieste concorrenti sullo stesso modello vengono accorpate da llama-server 
 viene presentato come opzioni `no`/`yes`, ogni livello di `score` è valutato isolatamente
 ("Proposed answer: … Does the proposed answer fit?") e le idoneità sono normalizzate. Il formato
 della risposta è identico a quello del percorso llama-swap.
+
+### Livelli (`X-Service-Tier`)
+
+Intestazione opzionale di `POST /v1/systemone`. Senza intestazione, o con `normal`, nulla cambia: la richiesta
+è servita in locale. Con `urgent` il gateway prova prima i fornitori cloud configurati, entro un budget di tempo,
+e se nessuno risponde serve in locale. Il valore non distingue maiuscole e minuscole e ignora gli spazi ai
+bordi; qualunque altro valore dà `400`. Il corpo e i suoi controlli sono identici per i due livelli; un'urgente
+non risponde mai con un errore che la normale non darebbe.
+
+| Campo | Valori |
+|---|---|
+| `X-Service-Tier` (richiesta) | assente o `normal`; `urgent` |
+| `usage.service_tier` | sempre presente: il livello che ha servito davvero, `normal` o `urgent` (urgente chiesta e servita in locale = `normal`) |
+| `usage.backend` | `native`, `llama-swap`; con l'urgente anche `gemini`, `jev` |
+| `usage.downgrade` | solo se il livello servito è diverso dal chiesto: `timeout`, `quota`, `errore`, `segreto`, `non-configurato`, `non-adatto` (domande oltre i limiti di ogni fornitore) |
+| `model` | con `urgent` servita da un fornitore, il modello che ha risposto; negli altri casi l'eco della richiesta |
+
+**Dati.** Senza l'intestazione nessuno stato esce dalla macchina. L'urgente invia lo stato a fornitori cloud:
+è solo per dati tecnici propri, senza segreti. Una guardia sui segreti riconoscibili (nello stato e nelle
+domande) serve la richiesta in locale (`downgrade: segreto`) invece di farla uscire. Le risposte dei fornitori si
+ricostruiscono nel formato di sopra (solo le domande chieste, numeri finiti); una risposta malformata vale `errore`.
 
 ### `GET /health`
 

@@ -33,7 +33,7 @@ TypeSafe/Jev one; this project is independent and not affiliated with TypeSafe A
 that needs a decision, not a paragraph, on hardware you already own.
 
 **How it was built.** Built by directing AI coding agents; every claim below is backed by a test or a
-measurement in this repo. Project documentation for the agents (`CLAUDE.md`, `docs/`) is in Italian.
+measurement in this repo. Project documentation for the agents (`CLAUDE.md`, `docs/`) is in Italian. The method and its tools: [turncost](https://github.com/GabryXnLab/turncost).
 
 **Development model.** Developed in a private repository; this mirror receives one commit per sync.
 
