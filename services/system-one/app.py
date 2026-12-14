@@ -22,6 +22,7 @@ from typing import Any
 import logging
 
 import httpx
+import livelli
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
@@ -39,6 +40,7 @@ log = logging.getLogger("uvicorn.error")
 app = FastAPI(title="System One Gateway", version="1.2")
 _sem = asyncio.Semaphore(MAX_PARALLEL)
 _client: httpx.AsyncClient | None = None
+_politica: livelli.Politica | None = None
 
 
 class BadRequest(ValueError):
@@ -54,6 +56,13 @@ def _http() -> httpx.AsyncClient:
     if _client is None:
         _client = httpx.AsyncClient(timeout=REQUEST_TIMEOUT)
     return _client
+
+
+def _livelli() -> livelli.Politica:
+    global _politica
+    if _politica is None:
+        _politica = livelli.carica(os.environ.get("LIVELLI_JSON", "/etc/ai-stack/livelli.json"))
+    return _politica
 
 
 def _load_catalog() -> dict[str, dict]:
@@ -288,6 +297,21 @@ async def _answer(model: str, cfg: dict, state: Any, qid: str, spec: tuple, usag
     return qid, _format(qtype, options, dist)
 
 
+async def _serve_local(model: str, cfg: dict, state: Any, specs: dict) -> tuple[dict, dict]:
+    """Percorso locale: motore nativo, ripiego su llama-swap. Gli errori salgono al chiamante (400/502/504)."""
+    usage = {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0}
+    answers = None
+    # Il motore nativo vuole almeno 2 opzioni per domanda: i casi degeneri passano da llama-swap.
+    if cfg["backend"] == "native" and all(len(spec[2]) >= 2 for spec in specs.values()):
+        answers = await _native(cfg, state, specs, usage)
+    if answers is None:
+        usage["backend"] = "llama-swap"
+        results = await asyncio.gather(*(_answer(model, cfg, state, qid, spec, usage) for qid, spec in specs.items()))
+        return dict(results), usage
+    usage["backend"] = "native"
+    return answers, usage
+
+
 def _check_auth(request: Request) -> None:
     if not API_KEY:
         return
@@ -330,6 +354,10 @@ async def system_one(request: Request) -> JSONResponse:
     except PermissionError:
         return _error(401, "unauthorized")
 
+    tier = request.headers.get("x-service-tier", "normal").strip().lower()
+    if tier not in ("normal", "urgent"):
+        return _error(400, "X-Service-Tier non valido: valori ammessi normal, urgent")
+
     started = time.perf_counter()
     try:
         body = await request.json()
@@ -352,18 +380,16 @@ async def system_one(request: Request) -> JSONResponse:
     except BadRequest as exc:
         return _error(400, str(exc))
 
-    usage = {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0}
-    answers = None
+    async def locale() -> tuple[dict, dict]:
+        return await _serve_local(model, cfg, state, specs)
+
+    served_by = None
     try:
-        # Il motore nativo vuole almeno 2 opzioni per domanda: i casi degeneri passano da llama-swap.
-        if cfg["backend"] == "native" and all(len(spec[2]) >= 2 for spec in specs.values()):
-            answers = await _native(cfg, state, specs, usage)
-        if answers is None:
-            usage["backend"] = "llama-swap"
-            results = await asyncio.gather(*(_answer(model, cfg, state, qid, spec, usage) for qid, spec in specs.items()))
-            answers = dict(results)
+        if tier == "urgent":
+            answers, usage, served_by = await _livelli().servi_urgente(state, specs, locale, _http())
         else:
-            usage["backend"] = "native"
+            answers, usage = await locale()
+            usage["service_tier"] = "normal"
     except BadRequest as exc:
         return _error(400, str(exc))
     except httpx.TimeoutException:
@@ -373,7 +399,7 @@ async def system_one(request: Request) -> JSONResponse:
 
     usage["latency_ms"] = round((time.perf_counter() - started) * 1000, 1)
     return JSONResponse({
-        "model": model,
+        "model": served_by or model,
         "answers": answers,
         "usage": usage,
     })

@@ -21,8 +21,9 @@ def test_risposta_ha_le_chiavi_di_oggi(client):
     body = r.json()
     assert set(body) == {"model", "answers", "usage"}
     assert body["model"] == "decider-2b"
-    assert set(body["usage"]) == {"input_tokens", "output_tokens", "cached_tokens", "backend", "latency_ms"}
+    assert set(body["usage"]) == {"input_tokens", "output_tokens", "cached_tokens", "backend", "latency_ms", "service_tier"}
     assert body["usage"]["backend"] == "native"
+    assert body["usage"]["service_tier"] == "normal"
     assert body["usage"]["input_tokens"] == 42
     assert body["usage"]["cached_tokens"] == 133
     assert body["usage"]["output_tokens"] == 0
