@@ -77,7 +77,9 @@ services:
       - "${SYSTEMONE_BIND:-127.0.0.1}:${SYSTEMONE_PORT:-11436}:8080"
     volumes:
       - ./config/rendered:/etc/ai-stack:ro
+      - ./data/system-one:/data
     environment:
+      CODA_DB: "/data/coda.sqlite"
       LLAMA_SWAP_URL: "http://llama-swap:8080"
       DECISION_ENGINE_URL: "http://decision-engine:8080"
       DEFAULT_MODEL: "${DEFAULT_MODEL:-decider-2b}"

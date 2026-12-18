@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""Imita la CLI `colab` 0.8.1 per le prove di `finestra.py`: niente rete, niente VM, niente CU.
+
+Comandi: whoami, usage, sessions, new, upload, download, ls, exec, stop (gli altri non servono alla finestra).
+Stato in `FINTO_COLAB_STATO` (cartella; predefinita una cartella temporanea per utente): `sessioni.json`,
+`chiamate.log` (una riga per invocazione, per le asserzioni dei test) e `vm/<sessione>/` come disco della VM
+(`/content/x` diventa `vm/<sessione>/content/x`).
+
+Testi e forme d'uscita: COPIATI dal sorgente della CLI 0.8.1 (`colab_cli/commands/*.py`, letto, non eseguito) e dalle
+uscite osservate in `dl-05`, salvo quelli marcati SUPPOSTO qui sotto (la CLI vera non li ha mai prodotti davanti a
+noi: forma e codice d'uscita sono ipotesi, da non citare come veri).
+
+Variabili: `FINTO_COLAB_CU` (saldo, predefinito 399.41), `FINTO_COLAB_AVVIO_S` (secondi prima che `exec avvio.py`
+scriva `PRONTO`, predefinito 0), `FINTO_COLAB_GUASTO` (elenco separato da virgole):
+  token   whoami: errore del tokeninfo; ogni altro comando: richiesta di nuovo login a stderr, exit 1
+  gpu     new: «HTTP 503 while allocating T4», exit 1
+  cu      usage: saldo 0.00
+  caduta  exec: la VM esegue tutto ma l'esito è «Connection was lost.» (issue #220), exit 1
+  stop    stop: errore di rete, la sessione resta aperta
+  rete    ogni comando: errore di rete (host senza rete), exit 1; la VM continua a girare (SUPPOSTO: traceback di
+          `requests` come per `stop`)
+  orfana  new: l'assegnazione nasce sul server ma la CLI muore prima di salvarla nello stato locale (`new` ucciso
+          da un timeout o da SIGTERM fra `assign_runtime` e `state.store.add`), exit 1: `sessions` la mostra come
+          `[?] endpoint`, `stop --all` non la vede (scorre solo le sessioni locali), `stop -s <endpoint>` sì
+          (COPIATO da `commands/session.py::stop` e `common.py::sync_sessions`)
+I guasti si leggono anche dal file `guasti` nella cartella di stato (stesso formato), per accenderli a finestra in corso.
+Il kernel della VM è uno solo e persiste fra un `exec` e l'altro (COPIATO da `commands/execution.py`: il file gira nel
+kernel, `--env` diventa `os.environ[...] = ...` in testa al codice): le variabili restano per gli `exec` seguenti
+(`vm/<sessione>/kernel-env.json`) e `sys.argv` è quello del kernel (`-f <kernel.json>`, forma SUPPOSTA).
+`exec avvio.py` arma il guardiano nel kernel (`vm/<sessione>/kernel/GUARDIANO`, i minuti); `stop -s` di una sessione
+locale col token scaduto spegne prima il kernel (guardiano compreso, col token del proxy) e poi fallisce `unassign`
+(ordine COPIATO da `_stopOne`; che il token del proxy sia ancora valido è SUPPOSTO).
+`exec`: `avvio.py` è simulato (scrive `content/elephant/PRONTO`); ogni altro file è eseguito davvero con il Python
+locale, cwd e `ELEPHANT_BASE` nel disco della VM, `--env` incluse; l'exit code è quello dello script.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+STATO = Path(os.environ.get("FINTO_COLAB_STATO") or Path(tempfile.gettempdir()) / f"finto-colab-{os.getuid()}")
+GUASTI = {g for g in os.environ.get("FINTO_COLAB_GUASTO", "").split(",") if g}
+if (STATO / "guasti").exists():
+    GUASTI |= {g.strip() for g in (STATO / "guasti").read_text().split(",") if g.strip()}
+KERNEL_ARGV = ["-f", "/root/.local/share/jupyter/runtime/kernel-finto.json"]
+SCOPES = ["email", "https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/colaboratory",
+          "https://www.googleapis.com/auth/drive.file", "https://www.googleapis.com/auth/userinfo.email",
+          "https://www.googleapis.com/auth/userinfo.profile", "openid"]
+
+
+def out(msg=""):
+    print(msg)
+
+
+def err(msg=""):
+    print(msg, file=sys.stderr)
+
+
+def esci(codice, msg=None, *, su_stderr=False):
+    if msg is not None:
+        (err if su_stderr else out)(msg)
+    sys.exit(codice)
+
+
+def sessioni():
+    f = STATO / "sessioni.json"
+    return json.loads(f.read_text()) if f.exists() else {}
+
+
+def salva(s):
+    STATO.mkdir(parents=True, exist_ok=True)
+    (STATO / "sessioni.json").write_text(json.dumps(s))
+
+
+def disco(nome, remoto):
+    return STATO / "vm" / nome / str(remoto).lstrip("/")
+
+
+def locali():
+    """Le sessioni dello stato locale della CLI (quelle che `stop --all` vede)."""
+    return {n: v for n, v in sessioni().items() if v.get("locale", True)}
+
+
+def risolvi(nome):
+    """`resolve_session` della CLI: senza -s serve una sola sessione aperta."""
+    s = locali()
+    if nome:
+        return nome
+    if len(s) == 1:
+        n = next(iter(s))
+        out(f"[colab] Using unique session '{n}'.")
+        return n
+    if not s:
+        esci(1, "[colab] Error: No active sessions found. Create one with 'colab new'.")
+    esci(1, f"[colab] Error: Multiple active sessions found. Specify one with -s: {', '.join(s)}")
+
+
+def sessione(nome):
+    if nome not in locali():
+        # SUPPOSTO: la CLI vera con un nome sconosciuto non è stata osservata; si usa il testo di `stop`/`status`.
+        esci(1, f"[colab] Session '{nome}' not found.", su_stderr=True)
+    return nome
+
+
+def login():
+    """Testo copiato da `auth.py` e dalla richiesta vista in dl-00; exit 1 SUPPOSTO (stdin non interattivo)."""
+    err("\nTo authorize colab-cli, visit this URL in any browser:\n")
+    err("  https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=finto.apps.googleusercontent.com\n")
+    err("After approving, Google will display an authorization code.")
+    err("Enter the authorization code: ")
+    sys.exit(1)
+
+
+def whoami(a):
+    if "token" in GUASTI:
+        # forma dal sorgente (`whoami`); il corpo JSON è quello che il commento del sorgente dà per il 400 del tokeninfo
+        esci(1, '[colab] whoami: tokeninfo returned HTTP 400: {"error":"invalid_token","error_description":"Invalid Value"}',
+             su_stderr=True)
+    out("Auth provider: oauth2")
+    out("Email:         utente@example.com")
+    out("Audience:      finto.apps.googleusercontent.com")
+    out("Expires in:    59m")
+    out("Scopes:")
+    for s in sorted(SCOPES):
+        out(f"  - {s}")
+
+
+def usage(a):
+    saldo = 0.0 if "cu" in GUASTI else float(os.environ.get("FINTO_COLAB_CU", "399.41"))
+    n = len(sessioni())
+    out(f"Current balance: {saldo:.2f} compute units")
+    out(f"Usage rate: {1.32 * n:.2f}/hr")  # 1,32/h è la T4 misurata
+    out(f"Active assignments: {n}")
+
+
+def riga_sessione(nome, s):
+    # forma di `_format_session_line`; l'endpoint è inventato (SUPPOSTO: la CLI vera ne ha uno suo)
+    return f"[{nome}] {s['endpoint']} | Hardware: {s['gpu'] or 'CPU'} | Shape: Standard | Variant: {'GPU' if s['gpu'] else 'DEFAULT'}"
+
+
+def sessions(a):
+    s = sessioni()
+    if not s:
+        esci(0, "[colab] No active sessions found on server.")
+    for n, v in s.items():
+        out(riga_sessione(n if v.get("locale", True) else "?", v))
+
+
+def new(a):
+    nome = a.session or uuid.uuid4().hex[:6]
+    out(f"[colab] Creating session '{nome}'...")
+    if "gpu" in GUASTI:
+        esci(1, f"[colab] Backend returned HTTP 503 while allocating {(a.gpu or 'CPU').upper()}. If this is a newly "
+                "entitled or first-time Colab account, open https://colab.research.google.com/ once in a browser to "
+                "accept the Colab Terms of Service. Otherwise, capacity for this runtime may be temporarily "
+                "unavailable; wait and retry, try another accelerator, or check `colab sessions`.", su_stderr=True)
+    s = sessioni()
+    endpoint = f"finto-{uuid.uuid4().hex[:8]}"
+    if "orfana" in GUASTI:
+        s[endpoint] = {"gpu": a.gpu.upper() if a.gpu else None, "endpoint": endpoint, "locale": False}
+        salva(s)
+        sys.exit(1)
+    s[nome] = {"gpu": a.gpu.upper() if a.gpu else None, "endpoint": endpoint}
+    salva(s)
+    (STATO / "vm" / nome / "content").mkdir(parents=True, exist_ok=True)
+    out("[colab] Session READY.")
+
+
+def upload(a):
+    nome = sessione(risolvi(a.session))
+    if not Path(a.local_path).is_file():
+        esci(1, f"[colab] Local file '{a.local_path}' not found.")
+    dest = disco(nome, a.remote_path)
+    if not dest.parent.is_dir():
+        # COPIATO (dl-34, CLI 0.8.1 dal vivo): il PUT del kernel in una cartella che non esiste dà 500
+        esci(1, f"[colab] Upload failed: 500 Server Error: Internal Server Error for url: …/api/contents{a.remote_path}")
+    dest.write_bytes(Path(a.local_path).read_bytes())
+    out(f"[colab] Uploaded '{a.local_path}' to '{a.remote_path}'")
+
+
+def download(a):
+    nome = sessione(risolvi(a.session))
+    src = disco(nome, a.remote_path)
+    if not src.is_file():
+        # SUPPOSTO: il testo dopo «Download failed:» dipende dall'HTTP del kernel; il prefisso è del sorgente
+        esci(1, f"[colab] Download failed: 404 Client Error: Not Found for path '{a.remote_path}'")
+    Path(a.local_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(a.local_path).write_bytes(src.read_bytes())
+    out(f"[colab] Downloaded '{a.remote_path}' to '{a.local_path}'")
+
+
+def ls(a):
+    nome = sessione(risolvi(a.session))
+    p = disco(nome, a.path)
+    if p.is_dir():
+        for x in sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name)):
+            out(x.name + ("/" if x.is_dir() else ""))
+    elif p.is_file():
+        out(p.name)
+    else:
+        esci(1, f"[colab] Error: 404 Client Error: Not Found for path '{a.path}'")  # corpo SUPPOSTO, prefisso del sorgente
+
+
+def caduta():
+    err("Traceback (most recent call last):\n  ...\nRuntimeError: Connection was lost.")
+    sys.exit(1)
+
+
+def exec_(a):
+    nome = sessione(risolvi(a.session))
+    if not a.file:
+        esci(1, "[colab] Error: No input provided. Pipe code or provide a file.")
+    kenv_f = STATO / "vm" / nome / "kernel-env.json"
+    env = json.loads(kenv_f.read_text()) if kenv_f.exists() else {}
+    for e in a.env or []:
+        k, _, v = e.partition("=")
+        env[k] = v
+    kenv_f.write_text(json.dumps(env))
+    vm = disco(nome, "content")
+    codice = 0
+    if Path(a.file).name == "avvio.py":
+        (STATO / "vm" / nome / "kernel").mkdir(exist_ok=True)
+        (STATO / "vm" / nome / "kernel" / "GUARDIANO").write_text(f"{float(env.get('MAX_MIN', 60)) + 15:g}\n")
+        (vm / "elephant").mkdir(parents=True, exist_ok=True)  # come `avvio.py`: per prima cosa
+        (vm / "elephant" / "avvio.log").write_text("[   0.0s] guardiano\n")
+        time.sleep(float(os.environ.get("FINTO_COLAB_AVVIO_S", "0")))
+        (vm / "elephant" / "PRONTO").write_text("0\n")
+        out("[   0.0s] llama-server pronto")
+    else:
+        (vm / "elephant").mkdir(parents=True, exist_ok=True)
+        r = subprocess.run([sys.executable, str(Path(a.file).resolve()), *KERNEL_ARGV], cwd=vm,
+                           env={**os.environ, "ELEPHANT_BASE": str(vm / "elephant"), **env})
+        codice = r.returncode
+    if "caduta" in GUASTI:
+        caduta()  # il lavoro è già stato fatto sulla VM: è il caso dell'issue #220
+    sys.exit(codice)
+
+
+def stop(a):
+    s = sessioni()
+    if a.all and a.session:
+        esci(2, "[colab] Cannot use --all with -s/--session.", su_stderr=True)
+    if "stop" in GUASTI:
+        # SUPPOSTO: la CLI vera propaga l'eccezione di rete del `unassign`; la sessione resta
+        err("Traceback (most recent call last):\n  ...\nrequests.exceptions.ConnectionError: finto: stop non riuscito")
+        sys.exit(1)
+    if a.all:
+        loc = locali()
+        if not loc:
+            esci(0, "[colab] No active sessions.")
+        for n in list(loc):
+            out(f"[colab] Stopping session '{n}'...")
+            chiudi(n)
+        out(f"[colab] Stopped {len(loc)} session(s).")
+        return
+    n = risolvi(a.session)
+    if n not in locali():
+        n = next((k for k, v in s.items() if v["endpoint"] == n), None)
+        if n is None:
+            esci(1, f"[colab] Session '{a.session}' not found.", su_stderr=True)
+    out(f"[colab] Stopping session '{n}'...")
+    chiudi(n)
+    out("[colab] Session terminated.")
+
+
+def chiudi(n):
+    s = sessioni()
+    s.pop(n, None)
+    salva(s)
+    subprocess.run(["rm", "-rf", str(STATO / "vm" / n)], check=True)
+
+
+def main():
+    p = argparse.ArgumentParser(prog="colab")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def cmd(nome, fn, sessione_=True):
+        c = sub.add_parser(nome)
+        if sessione_:
+            c.add_argument("-s", "--session")
+        c.set_defaults(fn=fn)
+        return c
+
+    cmd("whoami", whoami, False)
+    cmd("usage", usage, False)
+    cmd("sessions", sessions, False)
+    c = cmd("new", new)
+    c.add_argument("--gpu")
+    c.add_argument("--tpu")
+    c.add_argument("--high-mem", action="store_true")
+    c = cmd("upload", upload)
+    c.add_argument("local_path")
+    c.add_argument("remote_path")
+    c = cmd("download", download)
+    c.add_argument("remote_path")
+    c.add_argument("local_path")
+    c = cmd("ls", ls)
+    c.add_argument("path", nargs="?", default="content")
+    c = cmd("exec", exec_)
+    c.add_argument("-f", "--file")
+    c.add_argument("--output-image")
+    c.add_argument("--timeout", type=float, default=30.0)
+    c.add_argument("--env", action="append")
+    c = cmd("stop", stop)
+    c.add_argument("--all", action="store_true")
+    a = p.parse_args()
+    STATO.mkdir(parents=True, exist_ok=True)
+    with open(STATO / "chiamate.log", "a") as f:
+        f.write(" ".join(sys.argv[1:]) + "\n")
+    if "rete" in GUASTI:
+        err("Traceback (most recent call last):\n  ...\nrequests.exceptions.ConnectionError: finto: rete giù")
+        sys.exit(1)
+    if "token" in GUASTI and a.cmd == "stop" and a.session in locali() and not a.all:
+        subprocess.run(["rm", "-rf", str(STATO / "vm" / a.session / "kernel")], check=True)  # `_stopOne`: prima il kernel
+    if "token" in GUASTI and a.cmd != "whoami":
+        login()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

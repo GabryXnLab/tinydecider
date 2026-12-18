@@ -113,6 +113,17 @@ richiesta model=X
   persistente (precaricato, ttl 0) che gli swap degli altri modelli non toccano; gli altri si
   scambiano tra loro nel gruppo `on-demand`. Il motore nativo è comunque fuori da llama-swap.
 
+## Coda batch e finestra Colab
+
+`POST /v1/systemone/batch` accoda richieste (`data/system-one/`); un task di `system-one` le svuota in locale quando il
+motore è libero (mai davanti alle sincrone) e, vicino alla scadenza, le ripiega in locale (`fallback: local`) o le
+annulla. Gli elementi non `local_only` possono invece essere svuotati da una **finestra Colab** giornaliera
+(`services/colab-elephant/finestra.py`, unità `systemd --user` `so-batch-finestra`): apre una VM T4, esegue un
+canarino di 12 casi, svuota la coda con Elephant-1 9B (`usage.backend: colab`), consegna gli esiti e spegne la VM, in
+quattro strati indipendenti. Il livello urgente è un'altra strada: la catena Gemini → Jev → locale dentro lo stesso
+`POST /v1/systemone`, solo con `X-Service-Tier: urgent`. Politica in `config/livelli.yaml`; scelta del livello e dati
+ammessi: `docs/LIVELLI.md`; formato: `docs/API.md`; finestra e misure: `services/colab-elephant/README.md`.
+
 ## File e mapping container
 
 | Host | Container llama-swap | Container system-one |

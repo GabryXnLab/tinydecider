@@ -6,7 +6,10 @@ PY := python3
 
 .DEFAULT_GOAL := help
 
-.PHONY: help render list pull pull-all up down restart logs ps health ui test eval bench shell export clean
+BATCH_DEPLOY := services/colab-elephant/deploy
+UNITS_DIR := $(HOME)/.config/systemd/user
+
+.PHONY: batch-unit help render list pull pull-all up down restart logs ps health ui test eval bench shell export clean
 
 help: ## Mostra questo aiuto
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -24,6 +27,7 @@ pull-all: ## Scarica tutti i modelli del catalogo
 	@$(PY) scripts/models.py pull-all
 
 up: render ## Avvia lo stack (build + config aggiornata)
+	@mkdir -p -m 0700 data/system-one
 	@$(COMPOSE) up -d --build
 	@echo "Router  : http://$${ROUTER_BIND:-127.0.0.1}:$${ROUTER_PORT:-11435}"
 	@echo "SystemOne: http://$${SYSTEMONE_BIND:-127.0.0.1}:$${SYSTEMONE_PORT:-11436}"
@@ -68,3 +72,12 @@ export: ## Crea un tarball esportabile (senza i pesi)
 clean: ## Rimuove container, immagini buildate e config generata
 	@$(COMPOSE) down --rmi local -v || true
 	@rm -rf config/rendered/*
+
+batch-unit: ## Copia le unità della finestra Colab in ~/.config/systemd/user (solo se diverse; non le abilita né le avvia)
+	@mkdir -p $(UNITS_DIR); changed=0; \
+	ora=$$(grep -m1 finestra_utc config/livelli.yaml | sed 's/.*"\([0-9][0-9]:[0-9][0-9]\)".*/\1/'); \
+	for f in $(BATCH_DEPLOY)/*.service $(BATCH_DEPLOY)/*.timer; do \
+	  tmp=$$(mktemp); sed "s/@FINESTRA_UTC@/$$ora/" $$f > $$tmp; dest=$(UNITS_DIR)/$$(basename $$f); \
+	  if cmp -s $$tmp $$dest; then rm $$tmp; else install -m 644 $$tmp $$dest; rm $$tmp; echo "installata $$dest"; changed=1; fi; \
+	done; \
+	if [ $$changed = 1 ]; then systemctl --user daemon-reload; fi

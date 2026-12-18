@@ -80,6 +80,27 @@ Riferimento misurato (bench 16 richieste / 8 client, stati diversi): motore nati
 p50 6,8 s; percorso llama-swap 0,26 req/s, p50 26 s. Una richiesta satura già i 4 core: sotto
 carico la latenza cresce linearmente con la coda.
 
+## Finestra Colab della coda batch
+
+Unità installate (non abilitate) da `make batch-unit`, orario da `colab.finestra_utc` in `config/livelli.yaml`.
+Passi e misure: `services/colab-elephant/README.md`.
+
+- **Avvio a mano**: `systemctl --user start so-batch-finestra` (log: `journalctl --user -u so-batch-finestra`). A coda
+  vuota esce 0 senza aprire una VM.
+- **Codici d'uscita** (`finestra.py`): 0 riuscita (anche a coda vuota o a tempo finito); 1 System One non
+  raggiungibile; 10 token Colab non valido; 11 GPU non disponibile; 12 CU sotto `colab.cu_min`; 13 avvio o canarino
+  falliti; 14 ciclo interrotto (gli esiti consegnati restano, i lease tornano in coda); 20 spegnimento non confermato.
+  Gli elementi non consegnati passano dal ripiego locale prima della scadenza.
+- **Ponte dei timer**: finché l'automazione di Iris non è provata (`dl-40`), `so-batch-finestra.timer` (ogni giorno
+  all'orario della finestra) e `so-batch-stato.timer` (ogni 15 minuti, spegne le sessioni orfane) sono abilitati con
+  `systemctl --user enable --now …`. Quando Iris subentra: `systemctl --user disable --now so-batch-finestra.timer
+  so-batch-stato.timer`.
+- **Token scaduto** (codice 10, nessun nuovo tentativo, nessun login automatico): serve il proprietario. Aprire `colab
+  sessions` in `tmux`: la CLI stampa l'URL di autorizzazione, da passare al proprietario; a login fatto rilanciare la
+  finestra. Nel frattempo il batch resta sul ripiego locale.
+- **Ricostruire System One** (immagine nuova): `docker compose up -d --build --no-deps system-one`; non ricrea il
+  motore nativo (misurato in `dl-34`), a differenza di `make up`.
+
 ## Monitoraggio
 
 ```bash

@@ -1,0 +1,8 @@
+[Unit]
+Description=Stato dell'account Colab e sessioni orfane (System One batch)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/repos/ai-stack
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 %h/repos/ai-stack/services/colab-elephant/stato.py

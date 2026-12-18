@@ -123,6 +123,84 @@ non risponde mai con un errore che la normale non darebbe.
 domande) serve la richiesta in locale (`downgrade: segreto`) invece di farla uscire. Le risposte dei fornitori si
 ricostruiscono nel formato di sopra (solo le domande chieste, numeri finiti); una risposta malformata vale `errore`.
 
+### Batch (`/v1/systemone/batch`)
+
+Coda per lavoro non urgente: si invia un lotto, lo si interroga, si leggono gli esiti. Gli elementi sono svuotati
+dalla finestra Colab o, alla scadenza, dal ripiego scelto. Stessa autenticazione di `/v1/systemone`. Client pronto:
+`scripts/so_batch.py`; guida alla scelta del livello: `docs/LIVELLI.md`.
+
+| Metodo | Path | Descrizione |
+|---|---|---|
+| POST | `/v1/systemone/batch` | crea un lotto: `202` nuovo, `200` se la stessa `key` esiste già |
+| GET | `/v1/systemone/batch` | riassunto della coda per le persone (solo numeri: `coda`, `finestra`, `colab`) |
+| GET | `/v1/systemone/batch/{id}` | stato del lotto |
+| GET | `/v1/systemone/batch/{id}/results` | esiti in JSONL (`application/x-ndjson`), anche parziali |
+| POST | `/v1/systemone/batch/{id}/cancel` | gli elementi in coda diventano `canceled` |
+
+Gli endpoint `/v1/systemone/batch/_lease`, `_results` e `_window` sono riservati alla finestra Colab: non per i client.
+
+**Richiesta** (`POST`)
+
+| campo | significato |
+|---|---|
+| `requests` | 1-5000 elementi `{"custom_id", "state", "questions"}`; `custom_id` 1-64 caratteri `[A-Za-z0-9_-]`, unico nel lotto; `state` e `questions` come nel sincrono, validati subito (il `400` indica l'indice); stato oltre ~12 000 token stimati: `400` |
+| `expires_in_s` | 3600-604800, predefinito 129600 (36 h) |
+| `fallback` | `local` (predefinito: il decider locale), `cloud` (catena dell'urgente, poi locale: solo per dati che possono uscire), `none` (a scadenza l'elemento è `expired`) |
+| `local_only` | `true`: gli elementi non vanno mai su Colab né in cloud, li svuota il locale a motore libero |
+| `caller` | etichetta per i conteggi |
+| `key` | idempotenza: la stessa `key` entro 7 giorni restituisce il lotto esistente (`200`) |
+
+**Stato** (risposta di `POST` e `GET {id}`)
+
+```json
+{"id": "sb_01J...", "processing_status": "in_progress", "created_at": "...", "expires_at": "...", "ended_at": null,
+ "next_window_at": "2026-12-12T04:00:00Z",
+ "request_counts": {"queued": 120, "succeeded": 0, "errored": 0, "expired": 0, "canceled": 0}}
+```
+
+`processing_status`: `in_progress` e `canceling` finiscono in `ended` quando ogni elemento ha un esito; `ended` non
+vuol dire «tutti riusciti». `next_window_at` può essere `null`.
+
+**Esiti**: una riga per elemento con esito, ordine non garantito. `result.type` è `succeeded` (con `response`, nella
+forma esatta della risposta sincrona; `usage.service_tier` è `batch`, `usage.backend` dice chi ha risposto),
+`errored`, `expired` o `canceled`. Si conservano 7 giorni dopo `ended_at`; lo `state` si cancella dalla coda appena
+l'elemento ha un esito.
+
+```json
+{"custom_id": "annuncio-123", "result": {"type": "succeeded", "response": {"model": "elephant-1", "answers": {"fit": {"type": "choice", "choice": "si", "confidence": 0.97, "probabilities": {"si": 0.97, "no": 0.03}}}, "usage": {"input_tokens": 212, "output_tokens": 0, "backend": "colab", "service_tier": "batch"}}}}
+{"custom_id": "annuncio-124", "result": {"type": "expired"}}
+```
+
+**Errori** (`{"error": "..."}`)
+
+| codice | quando |
+|---|---|
+| `400` | body non valido, `requests` fuori misura, `custom_id` malformato o duplicato, domanda malformata, `expires_in_s`/`fallback`/`local_only` non ammessi |
+| `401` | API key errata |
+| `404` | lotto sconosciuto (stato, esiti, annulla) |
+| `429` | coda piena (50 000 elementi in coda): riprovare più tardi |
+
+**Esempio** (invio, stato, esiti)
+
+```bash
+cat > lotto.jsonl <<'EOT'
+{"custom_id": "annuncio-123", "state": "Sviluppatore Rust, remoto, 40k", "questions": {"fit": {"type": "choice", "instructions": "Va bene per me?", "criteria": {"si": "Rust e remoto", "no": null}}}}
+EOT
+python3 scripts/so_batch.py invia lotto.jsonl --key annunci-2026-12-12 --caller ergon   # -> {"id": "sb_01J...", ...}
+python3 scripts/so_batch.py stato sb_01J...                                            # -> processing_status, request_counts
+python3 scripts/so_batch.py esiti sb_01J... --attendi                                  # attende "ended", poi JSONL
+```
+
+Lo stesso con `curl`:
+
+```bash
+curl -s localhost:11436/v1/systemone/batch -H 'Content-Type: application/json' -d '{
+  "requests": [{"custom_id": "a1", "state": "testo", "questions": {"q": {"type": "noul", "instructions": "Riguarda i rimborsi?"}}}],
+  "key": "esempio-1"}'
+curl -s localhost:11436/v1/systemone/batch/sb_01J...
+curl -s localhost:11436/v1/systemone/batch/sb_01J.../results
+```
+
 ### `GET /health`
 
 `{"status":"ok","engine":{"status":"ok","http_status":200,"latency_ms":3.1}}`. Risponde sempre 200 finché il

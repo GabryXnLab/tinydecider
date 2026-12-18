@@ -41,6 +41,11 @@ toccare l'architettura.
   (modello, tipo, n. opzioni) sui dati etichettati.
 - **A/B di modelli**: confrontare due modelli decisionali sugli stessi stati.
 
+## Livelli di servizio
+
+Fatti (urgente, batch locale, finestra Colab): `docs/LIVELLI.md`. Da fare: spegnere i timer ponte quando Iris
+pianifica la finestra; un secondo campione della latenza sincrona durante il ripiego (max 85 s misurato una volta).
+
 ## Osservabilità e CI
 
 - **Grafana/Prometheus**: dashboard su `/metrics` (richieste, latenze, modelli attivi).

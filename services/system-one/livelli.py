@@ -104,6 +104,8 @@ class Politica:
         self.budget_ms = float(urgente.get("budget_ms") or 0)
         self.tentativo_ms = float(urgente.get("tentativo_ms") or 0)
         self.fornitori: dict[str, dict] = cfg.get("fornitori") or {}
+        self.batch: dict = cfg.get("batch") or {}
+        self.colab: dict = cfg.get("colab") or {}
         self.orologio = orologio
         self.adattatori = fornitori.ADATTATORI if adattatori is None else adattatori
         self._pausa_fino: dict[str, float] = {}

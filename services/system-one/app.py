@@ -41,6 +41,7 @@ app = FastAPI(title="System One Gateway", version="1.2")
 _sem = asyncio.Semaphore(MAX_PARALLEL)
 _client: httpx.AsyncClient | None = None
 _politica: livelli.Politica | None = None
+_sincrone = 0  # richieste sincrone in corso: con una sola, `scadenze` non svuota i `local_only`
 
 
 class BadRequest(ValueError):
@@ -383,7 +384,9 @@ async def system_one(request: Request) -> JSONResponse:
     async def locale() -> tuple[dict, dict]:
         return await _serve_local(model, cfg, state, specs)
 
+    global _sincrone
     served_by = None
+    _sincrone += 1
     try:
         if tier == "urgent":
             answers, usage, served_by = await _livelli().servi_urgente(state, specs, locale, _http())
@@ -396,6 +399,8 @@ async def system_one(request: Request) -> JSONResponse:
         return _error(504, f"timeout del backend dopo {REQUEST_TIMEOUT:.0f}s")
     except UpstreamError as exc:
         return _error(502, str(exc))
+    finally:
+        _sincrone -= 1
 
     usage["latency_ms"] = round((time.perf_counter() - started) * 1000, 1)
     return JSONResponse({
@@ -403,3 +408,8 @@ async def system_one(request: Request) -> JSONResponse:
         "answers": answers,
         "usage": usage,
     })
+
+
+from batch_api import router as _batch_router  # noqa: E402  (importa `app`: va dopo le definizioni)
+
+app.include_router(_batch_router)

@@ -5,6 +5,6 @@ config/rendered/
 __pycache__/
 *.pyc
 .DS_Store
-.venv/
+.venv
 data/
 config/gateway.yaml

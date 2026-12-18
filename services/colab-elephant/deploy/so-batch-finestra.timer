@@ -1,0 +1,10 @@
+[Unit]
+Description=Finestra Colab della coda batch all'orario di colab.finestra_utc
+
+[Timer]
+# @FINESTRA_UTC@ è reso da `make batch-unit` da config/livelli.yaml.
+OnCalendar=*-*-* @FINESTRA_UTC@:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target

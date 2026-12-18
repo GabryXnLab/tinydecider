@@ -11,6 +11,7 @@ solo quello richiesto e lo scarica dopo un TTL di inattività. Espone:
   fallback passano dal router;
 - il gateway LLM unico (`services/llm-gateway/`, `systemd --user`, porta 11437, solo loopback): formati OpenAI,
   Anthropic, Gemini e System One verso locale/DeepSeek/Gemini/Jev, chiavi, ripiego, budget e consumi per chiamante.
+- tre livelli di servizio (batch su coda locale e finestra Colab, normale, urgente su Gemini/Jev): `docs/LIVELLI.md`.
 
 Nato come alternativa open-weight a Jev di TypeSafe AI. Panoramica, misure e quickstart: `README.md`;
 dettagli in `docs/` (tabella sotto). I comandi sono nel `Makefile` (`make help`).
@@ -21,6 +22,7 @@ dettagli in `docs/` (tabella sotto). I comandi sono nel `Makefile` (`make help`)
 | layout nativi (`schema_first`/`state_first`), costo per token, residenza, memoria, thinking, cap 26 opzioni | `docs/ARCHITECTURE.md` |
 | catalogo modelli, campi di `config/models.yaml`, quantizzazioni, calibrazione | `docs/MODELS.md` |
 | formato di `POST /v1/systemone`, errori, autenticazione | `docs/API.md` |
+| scegliere il livello (batch, normale, urgente), dati ammessi per livello | `docs/LIVELLI.md` |
 | gateway LLM, chiamanti, consumi, provider | `docs/GATEWAY.md` |
 | avvio, tuning (`parallel`, `ctx`, `ttl`), rete, aggiornare llama.cpp, problemi | `docs/OPERATIONS.md` |
 
@@ -29,6 +31,8 @@ dettagli in `docs/` (tabella sotto). I comandi sono nel `Makefile` (`make help`)
   macchine, IP, domini, email, percorsi `/home/…` fuori da `handoff/` e `richieste/` (interni, esclusi dallo specchio):
   i valori della macchina stanno in file locali ignorati (`.env`, `config/gateway.yaml`; modello:
   `config/gateway.example.yaml`). La guardia è `scripts/agent/pubblico.sh`, già in `scripts/agent/verify.sh`.
+- **Senza `X-Service-Tier` niente esce dalla macchina**: il normale è sempre locale; urgente e batch su Colab sono scelte
+  esplicite del chiamante, e una guardia ferma i segreti al confine (`docs/LIVELLI.md`).
 - **`config/models.yaml` è la fonte di verità**; `config/rendered/` è generata (`make render`, che
   llama-swap ricarica a caldo con `-watch-config`) e va rigenerata, non editata: la modifica si perde.
   Un modello nuovo: voce nel catalogo, `make pull`, `make render`.
