@@ -9,7 +9,15 @@ si fa a job (apri, elabora il lotto, scarica gli esiti, chiudi). Stato della ris
   `llama-server -ngl 99 -fa on --jinja --cache-ram 0` su `127.0.0.1:8999`. Usa la copia su Drive
   `MyDrive/colab-elephant/` se l'host l'ha montata. Scrive `PRONTO` o `ERRORE` in `/content/elephant/`; un guardiano
   rilascia la VM dopo `MAX_MIN + 15` minuti (`runtime.unassign()`, provato in `dl-05`).
+- `svuota.py`: svuota `lotto-N.jsonl` in `esiti-N.jsonl` (4 richieste concorrenti, `error` per elemento, `FATTO-N` alla fine) o, con `--canarino`, confronta `canarino.jsonl` con le risposte attese e scrive `CANARINO` (`{"giusti", "totale"}`). Prova locale: `tests/test_svuota.py`.
+- `finestra.py` (gira sull'host, non nella VM): la finestra della coda batch (handoff `decisioni-a-livelli`, ARCHITETTURA §6),
+  passi 0-7 e codici d'uscita nel docstring; CLI da `COLAB_BIN`. `canarino.jsonl`: 12 casi di `eval/decisions.json` che
+  Elephant ha deciso giusti in `dl-05`. Prova con la CLI finta: `tests/test_finestra.py`.
+- `stato.py` (host): `whoami`/`usage`/`sessions` → `data/system-one/colab-stato.json` (atomico, ogni 15 minuti da `so-batch-stato.timer`); sessioni con l'unità `so-batch-finestra` ferma sono orfane: `stop --all` e `orphan_stopped_24h`. `--ferma-tutto` è l'`ExecStopPost` dell'unità. Mai un login: token non valido → `auth_ok: 0`, exit 0. Unità e timer in `deploy/`, installati (non abilitati) da `make batch-unit`. Prova: `tests/test_stato_colab.py`.
 - `prova.py`: richiesta di riferimento del README del GGUF e portata sui corpi di `stati.jsonl` (concorrenze `CONC`).
+
+CLI fissata alla 0.8.1 (la 1.0.0 obbliga a rifare il login e a creare un progetto GCP, issue #289):
+`uv tool install --force google-colab-cli==0.8.1 --with keyrings.alt`.
 
 ```bash
 colab new -s elephant --gpu T4
@@ -32,4 +40,19 @@ colab stop -s elephant      # sempre: la T4 consuma 1,32 CU/h
 | stato da ~600 caratteri, 3 domande (773 token) | p50 0,95 s; 1,05 req/s anche a concorrenza 4 (`dl-05`) |
 
 Riferimento del README (qev BF16 → qui Q8_0 CUDA): `route` billing 0,999 → 0,981; `urgency` 1,80 → 1,56; `angry` 0,78 → 0,70.
-Da fare: `colab drivemount` fallisce («mount failed», `dl-05`), quindi oggi la cache su Drive non si usa. Coda batch: handoff `decisioni-a-livelli`.
+`colab drivemount` fallisce («mount failed», `dl-05`): la cache su Drive non si usa.
+
+## Finestra: misure (dl-34, 2026-12-18, dati di `eval/decisions.json`)
+
+Unità: `make batch-unit` (non le abilita). Avvio a mano e codici d'uscita: `docs/OPERATIONS.md`.
+
+| Prova | Esito |
+| :--- | :--- |
+| corsa da 300 elementi | codice 0 in 14 min 36 s; `PRONTO` in 662 s (download Q8_0 ~420 s contro ~90 s di `dl-05`), canarino 12/12 in 54 s, lotto in 144 s (2,1 elementi/s); 299 `succeeded` con `usage.backend: colab`, 1 `errored` (timeout di 120 s, causa non cercata); ~0,22 CU |
+| coda vuota | codice 0 in 10 s, nessuna VM |
+| `kill -9` a lotto in corso | `colab sessions` vuoto dopo 10 s (`ExecStopPost`); i 150 lease tornano in coda e il ripiego locale li chiude in tempo, ma con 3 minuti di margine |
+| sessione orfana, unità ferma | `stato.py` la ferma (`stop --all`) in 8 s |
+| prima corsa | fallita, codice 13: l'upload in `/content/elephant` inesistente dà HTTP 500; corretto avviando `avvio.py` prima degli upload |
+
+Non provato dal vivo: token scaduto e GPU non disponibile (solo con la CLI finta), riavvio dell'host a finestra aperta, più
+di un lotto per finestra.

@@ -173,8 +173,15 @@ base models `Qwen/Qwen3.5-2B-Base`, `Qwen3.5-4B`, `Qwen3.5-0.8B`: all Apache-2.0
 ## Status
 
 Runs in production on one ARM machine, serving several local projects. The wire format of `POST /v1/systemone`
-is frozen (additive changes only; a test guards it). A tiered-decision extension (cloud batch for non-urgent
-work) is in progress in the private repository.
+is frozen (additive changes only; a test guards it).
+
+### Service tiers
+
+Without `X-Service-Tier` nothing leaves the machine. Opt-in tiers, chosen by the caller (guide: [`docs/LIVELLI.md`](docs/LIVELLI.md)):
+**urgent** (`X-Service-Tier: urgent`: Gemini/Jev within a time budget, then local; p95 0.39 s over 50 calls) and
+**batch** (`POST /v1/systemone/batch`: a local queue emptied in a daily Colab T4 window, with a local fallback before
+the deadline; 300 elements in 14.6 min of window). Secrets are stopped at the boundary; private data stays local.
+Details and measurements: [`services/colab-elephant/README.md`](services/colab-elephant/README.md).
 
 ## Documentation
 

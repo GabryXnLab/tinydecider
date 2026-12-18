@@ -1,0 +1,15 @@
+[Unit]
+Description=Finestra Colab della coda batch di System One (una corsa, poi si spegne)
+
+[Service]
+Type=oneshot
+TimeoutStartSec=130min
+# Vale sia per il `finally` dopo il SIGTERM sia per l'ExecStopPost: col predefinito (90 s) un `colab` lento
+# farebbe uccidere lo spegnimento a metà (whoami, stop -s, sessions, stop --all, sessions, stop -s per endpoint,
+# sessions, _window end: 25 min se ogni comando arriva al suo tetto).
+TimeoutStopSec=25min
+WorkingDirectory=%h/repos/ai-stack
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 %h/repos/ai-stack/services/colab-elephant/finestra.py
+# Gira anche se il processo muore o va in timeout: quarto strato dello spegnimento (ARCHITETTURA §6).
+ExecStopPost=/usr/bin/python3 %h/repos/ai-stack/services/colab-elephant/stato.py --ferma-tutto
