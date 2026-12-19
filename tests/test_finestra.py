@@ -426,3 +426,24 @@ def test_canarino_dodici_casi_giusti_per_elephant():
         assert i not in (6, 11, 13, 16)
         assert r["state"] == caso["state"] and r["expected"] == caso["expected"]
         assert r["questions"] == dati["schemas"][caso["schema"]]
+
+
+# --- dl-35 (MISURE §Margini)
+
+def finestra_mod():
+    sys.path.insert(0, str(FINESTRA.parent))
+    import finestra
+    return finestra
+
+
+def test_tetto_del_pronto_regge_un_download_lento_il_doppio():
+    """dl-34: `PRONTO` a 662 s dall'inizio del passo 4, di cui ~420 s di download da Hugging Face (dl-05: 90 s).
+    Il tetto deve reggere lo stesso avvio con il download lento il doppio."""
+    assert finestra_mod().PRONTO_S >= 662 + 420
+
+
+def test_stima_cu_vicina_al_saldo_misurato():
+    """dl-34, risoluzione di `colab usage` 0,01: 867 s di VM → 0,22 CU (corsa da 300), 407 s → 0,11 (`kill -9`)."""
+    ora = finestra_mod().CU_ORA_T4
+    assert abs(867 / 3600 * ora - 0.22) <= 0.01
+    assert abs(407 / 3600 * ora - 0.11) <= 0.01

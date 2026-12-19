@@ -25,8 +25,11 @@ from typing import Any, Iterator
 
 TETTO_CODA = 50_000
 GIORNI_ESITI = 7
+# Margine del ripiego: MARGINE_MIN_S + posto in fila × SECONDI_PER_ELEMENTO. In dl-34 il ripiego locale ha servito
+# ~2,3 s/elemento, più 60 s di pausa fra un giro da 50 e il seguente (`scadenze.GIRO_S`, `MAX_RIPIEGO`: +1,2 s), dopo
+# ~3 min per il primo elemento: i 900 s fissi coprono quella coda iniziale (MISURE §Margini).
 MARGINE_MIN_S = 900
-SECONDI_PER_ELEMENTO = 3
+SECONDI_PER_ELEMENTO = 4
 
 FALLBACK = ("local", "cloud", "none")
 
@@ -223,7 +226,7 @@ class Coda:
                             max_n: int = 100) -> tuple[str, list[dict]]:
         """Prende in lease gli elementi da passare al loro `fallback` (`local` o `cloud`; `none` non c'entra).
 
-        Un elemento è dovuto quando `expires_at − ora < max(MARGINE_MIN_S, elementi in fila prima × SECONDI_PER_ELEMENTO)`,
+        Un elemento è dovuto quando `expires_at − ora < MARGINE_MIN_S + elementi in fila prima × SECONDI_PER_ELEMENTO`,
         o, con `prossima_finestra` (il chiamante la passa dopo una finestra fallita), se scade prima di quella; con lui
         sono dovuti tutti quelli che scadono prima. Ne prende al più `max_n`, i più urgenti.
         """
@@ -237,7 +240,7 @@ class Coda:
                                  ).fetchone()[0]
             ultimo = -1  # chi è dovuto rende dovuti anche quelli prima di lui in fila (scadono prima)
             for posto, r in enumerate(righe, start=davanti):
-                margine = max(MARGINE_MIN_S, posto * SECONDI_PER_ELEMENTO)
+                margine = MARGINE_MIN_S + posto * SECONDI_PER_ELEMENTO
                 if r["expires_at"] - ora < margine or (prossima_finestra is not None and r["expires_at"] < prossima_finestra):
                     ultimo = posto
             dovuti = [r["id"] for r in righe[:max(0, ultimo + 1 - davanti)][:max_n]]

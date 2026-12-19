@@ -7,12 +7,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 class Elephant:
     """`state` con «ERRORE» → 500; con «VUOTA» → 200 senza `answers`; altrimenti risposte fisse:
-    noul 0,9 (sì), choice la prima opzione, score la seconda classe."""
+    noul 0,9 (sì), choice la prima opzione, score la seconda classe. Con «LENTA» la prima richiesta di quello stato
+    risponde dopo `lentezza` secondi, con «SEMPRE-LENTA» tutte (il timeout di un elemento visto in dl-34)."""
 
     def __init__(self):
         self.richieste = []
         self.attive = 0
         self.attive_max = 0
+        self.lentezza = 1.0
+        self._viste = set()
         self._blocco = threading.Lock()
         finto = self
 
@@ -26,9 +29,14 @@ class Elephant:
                     finto.richieste.append(corpo)
                     finto.attive += 1
                     finto.attive_max = max(finto.attive_max, finto.attive)
-                time.sleep(0.05)
+                    stato = json.dumps(corpo["state"], sort_keys=True)  # lo stato può essere un oggetto
+                    lenta = "SEMPRE-LENTA" in stato or ("LENTA" in stato and stato not in finto._viste)
+                    finto._viste.add(stato)
+                time.sleep(finto.lentezza if lenta else 0.05)
                 with finto._blocco:
                     finto.attive -= 1
+                if lenta:
+                    return  # il client è già andato in timeout: niente risposta su un socket chiuso
                 if "ERRORE" in corpo["state"]:
                     self.send_response(500)
                     self.end_headers()
@@ -44,6 +52,7 @@ class Elephant:
                 self.wfile.write(dati)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.server.daemon_threads = False  # `chiudi` aspetta le richieste lente ancora in corso
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1/systemone"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 

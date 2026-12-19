@@ -145,3 +145,28 @@ def test_lotto_che_fallisce_scrive_errore(tmp_path, server):
     assert r.returncode != 0
     assert (tmp_path / "ERRORE-9").read_text().startswith("FileNotFoundError")
     assert not (tmp_path / "FATTO-9").exists()
+
+
+# --- dl-35 (MISURE §Margini)
+
+def test_elemento_in_timeout_ritentato_una_volta(base, server, monkeypatch):
+    """Il terzo elemento del lotto va in timeout al primo tentativo (come in dl-34) e riesce al secondo."""
+    monkeypatch.setattr(svuota, "TIMEOUT", 0.3)
+    scrivi(base / "lotto-1.jsonl", [elemento(0), elemento(1), elemento(2, "LENTA"), elemento(3), elemento(4)])
+    svuota.lotto("1")
+    esiti = leggi(base / "esiti-1.jsonl")
+    assert all("response" in e for e in esiti) and len(esiti) == 5
+    assert json.loads((base / "FATTO-1").read_text()) == {"elementi": 5, "errori": 0}
+    assert sum(r["state"] == "LENTA" for r in server.richieste) == 2
+
+
+def test_secondo_timeout_ferma_i_nuovi_tentativi(base, server, monkeypatch):
+    """Server che non risponde più: un solo nuovo tentativo in timeout, gli altri falliti restano `error` subito."""
+    monkeypatch.setattr(svuota, "TIMEOUT", 0.3)
+    scrivi(base / "lotto-1.jsonl", [elemento(0, "SEMPRE-LENTA a"), elemento(1, "SEMPRE-LENTA b"), elemento(2)])
+    svuota.lotto("1")
+    per_id = {e["item_id"]: e for e in leggi(base / "esiti-1.jsonl")}
+    assert per_id["i0"]["error"].startswith("TimeoutError") and per_id["i1"]["error"].startswith("TimeoutError")
+    assert "response" in per_id["i2"]
+    assert [r["state"] for r in server.richieste].count("SEMPRE-LENTA a") == 2
+    assert [r["state"] for r in server.richieste].count("SEMPRE-LENTA b") == 1

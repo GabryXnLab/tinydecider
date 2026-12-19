@@ -184,15 +184,15 @@ def test_ripiego_per_margine(q):
 
 
 def test_margine_cresce_con_la_coda(q):
-    # fra 16 minuti: con 300 elementi l'ultimo ha margine 299 × 3 s < 960 s, nessuno è dovuto; con 400 l'ultimo ha
-    # margine 399 × 3 s ≈ 20 min, quindi è dovuto lui e tutti quelli prima di lui in fila
-    lotto(q, 300, expires_in_s=16 * 60)
+    # fra 30 minuti: con 200 elementi l'ultimo ha margine 900 + 199 × 4 s < 1800 s, nessuno è dovuto; con 300 l'ultimo
+    # ha margine 900 + 299 × 4 s ≈ 35 min, quindi è dovuto lui e tutti quelli prima di lui in fila
+    lotto(q, 200, expires_in_s=30 * 60)
     assert q.prossimi_al_ripiego(600, ora=T0, max_n=1000)[1] == []
-    lotto(q, 100, expires_in_s=16 * 60)
+    lotto(q, 100, expires_in_s=30 * 60)
     _, items = q.prossimi_al_ripiego(600, ora=T0, max_n=150)
     assert [i["item_id"] for i in items] == list(range(1, 151))
     _, altri = q.prossimi_al_ripiego(600, ora=T0, max_n=1000)
-    assert len(altri) == 250
+    assert len(altri) == 150
 
 
 def test_ripiego_in_corso_non_anticipa_chi_non_e_dovuto(q):
