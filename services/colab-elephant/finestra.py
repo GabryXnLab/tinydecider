@@ -17,7 +17,7 @@ Lo stato della VM si legge dai suoi file (`PRONTO`, `ERRORE`, `CANARINO`, `FATTO
 
 Variabili: `COLAB_BIN` (predefinito `colab`), `SYSTEM_ONE_URL` (`http://127.0.0.1:11436`), `SYSTEM_ONE_API_KEY`
 (mai stampata), `LIVELLI_JSON` (predefinito `config/rendered/livelli.json`: `colab.max_min`, `lotto`, `cu_min`).
-Tempi, per le prove: `FINESTRA_SONDA_S` (10), `FINESTRA_NEW_ATTESA_S` (300), `FINESTRA_PRONTO_S` (900).
+Tempi, per le prove: `FINESTRA_SONDA_S` (10), `FINESTRA_NEW_ATTESA_S` (300), `FINESTRA_PRONTO_S` (`PRONTO_S`).
 Solo libreria standard.
 """
 from __future__ import annotations
@@ -41,7 +41,9 @@ SESSIONE = "so-batch"
 VM = "/content/elephant"
 TETTO_MIN = 120          # tetto rigido della finestra, qualunque sia `colab.max_min`
 CANARINO_MIN = 10        # giusti su 12
-CU_ORA_T4 = 1.32         # consumo misurato della T4: `cu` di `_window end` è una stima sul tempo di VM
+CU_ORA_T4 = 0.93         # consumo della T4 misurato col saldo in dl-34 (0,33 CU in 21,2 min di VM): `cu` di `_window end`
+                         # è una stima sul tempo di VM; `usage` dice 1,32/h, ma il saldo scende meno
+PRONTO_S = 1200          # tetto del passo 4: `PRONTO` è arrivato a 309-662 s, quasi tutto download (90-420 s) (MISURE §Margini)
 OK, ERRORE_SO, TOKEN, GPU, CU, AVVIO, PARZIALE, STOP = 0, 1, 10, 11, 12, 13, 14, 20
 CODICE_DEL_PASSO = {0: ERRORE_SO, 1: TOKEN, 2: STOP, 3: GPU, 4: AVVIO, 5: AVVIO, 6: PARZIALE}
 
@@ -285,8 +287,8 @@ class Finestra:
         # cartella che non esiste fallisce (HTTP 500 dal kernel, misurato in dl-34) e la CLI non ha un mkdir.
         self.colab.in_fondo("exec", "-s", SESSIONE, "--timeout", "0", "--env", f"MAX_MIN={self.pol['max_min']:g}",
                             "-f", str(QUI / "avvio.py"))
-        tetto = time.monotonic() + _secondi("FINESTRA_PRONTO_S", 900)  # un solo tetto per cartella e PRONTO
-        if self.colab.attendi({"avvio.log", "PRONTO", "ERRORE"}, _secondi("FINESTRA_PRONTO_S", 900)) is None:
+        tetto = time.monotonic() + _secondi("FINESTRA_PRONTO_S", PRONTO_S)  # un solo tetto per cartella e PRONTO
+        if self.colab.attendi({"avvio.log", "PRONTO", "ERRORE"}, _secondi("FINESTRA_PRONTO_S", PRONTO_S)) is None:
             raise Esito(AVVIO, f"{VM} non creata in tempo")
         for nome in ("avvio.py", "svuota.py", "canarino.jsonl"):
             r = self.colab("upload", "-s", SESSIONE, str(QUI / nome), f"{VM}/{nome}", timeout=300)

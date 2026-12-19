@@ -1,10 +1,10 @@
 """Gira DENTRO la VM (host o prova locale): svuota un lotto di decisioni contro Elephant-1.
 
 `svuota.py N` legge `lotto-N.jsonl` (una riga `{"item_id", "state", "questions"}` per elemento, il formato di
-`_lease`), manda ogni riga a `POST /v1/systemone` con 4 richieste concorrenti e scrive `esiti-N.jsonl` riga per riga
+`_lease`), manda ogni riga a `POST /v1/systemone` con 4 richieste concorrenti e scrive `esiti-N.jsonl`
 (`{"item_id", "response"}` oppure `{"item_id", "error"}`, il formato di `_results`). A lotto finito scrive `FATTO-N`
 (JSON con i conteggi): l'esito di `colab exec` non è affidabile, lo stato si legge da questo file. Un elemento che
-fallisce porta `error` e non ferma il lotto.
+fallisce si ritenta una volta, in serie a fine lotto; se fallisce ancora porta `error` e non ferma il lotto.
 
 `svuota.py --canarino` legge `canarino.jsonl` (come il lotto, più `expected`: risposta attesa per domanda, stesse
 convenzioni di `eval/decisions.json`), chiede le stesse risposte e scrive `CANARINO` con `{"giusti", "totale"}`
@@ -17,7 +17,6 @@ Solo libreria standard: nella VM non si installa niente.
 import json
 import os
 import sys
-import threading
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -48,6 +47,22 @@ def esito(riga: dict) -> dict:
         return {"item_id": riga["item_id"], "error": f"{type(exc).__name__}: {exc}"}
 
 
+def esiti(righe: list[dict]) -> list[dict]:
+    """Un esito per riga, nello stesso ordine: prima `CONC` richieste concorrenti, poi un nuovo tentativo in serie per
+    quelle fallite. In dl-34 un elemento su 300 è andato in timeout a 120 s mentre gli altri 299 passavano in 144 s
+    (MISURE §Margini, causa non misurata): da solo sul server non aspetta nessuno. Se un nuovo tentativo va anche lui
+    in timeout il server non risponde più, e gli altri non si ritentano (sarebbero 120 s ciascuno con la VM accesa)."""
+    with ThreadPoolExecutor(CONC) as ex:
+        fatti = list(ex.map(esito, righe))
+    for i, (riga, e) in enumerate(zip(righe, fatti)):
+        if "error" not in e:
+            continue
+        fatti[i] = esito(riga)
+        if fatti[i].get("error", "").startswith("TimeoutError"):
+            break
+    return fatti
+
+
 def leggi(percorso: str) -> list[dict]:
     righe = []
     with open(percorso, encoding="utf-8") as f:
@@ -76,14 +91,10 @@ def giusta(risposta: dict, atteso) -> bool:
 
 def lotto(n: str) -> int:
     righe = leggi(f"{BASE}/lotto-{n}.jsonl")
-    blocco = threading.Lock()
-    errori = 0
-    with open(f"{BASE}/esiti-{n}.jsonl", "w", encoding="utf-8") as out, ThreadPoolExecutor(CONC) as ex:
-        for e in ex.map(esito, righe):
-            with blocco:
-                out.write(json.dumps(e, ensure_ascii=False) + "\n")
-                out.flush()
-            errori += "error" in e
+    fatti = esiti(righe)
+    errori = sum("error" in e for e in fatti)
+    with open(f"{BASE}/esiti-{n}.jsonl", "w", encoding="utf-8") as out:
+        out.writelines(json.dumps(e, ensure_ascii=False) + "\n" for e in fatti)
     conti = {"elementi": len(righe), "errori": errori}
     tmp = f"{BASE}/FATTO-{n}.parz"
     with open(tmp, "w") as f:
@@ -95,10 +106,8 @@ def lotto(n: str) -> int:
 
 def canarino() -> int:
     righe = leggi(f"{BASE}/canarino.jsonl")
-    with ThreadPoolExecutor(CONC) as ex:
-        esiti = list(ex.map(esito, righe))
     giusti = 0
-    for riga, e in zip(righe, esiti):
+    for riga, e in zip(righe, esiti(righe)):
         try:
             giusti += all(giusta(e["response"]["answers"][q], exp) for q, exp in riga["expected"].items())
         except (KeyError, TypeError, ValueError):

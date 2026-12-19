@@ -23,7 +23,7 @@ CLI fissata alla 0.8.1 (la 1.0.0 obbliga a rifare il login e a creare un progett
 colab new -s elephant --gpu T4
 colab exec -s elephant --timeout 0 -f services/colab-elephant/avvio.py
 colab exec -s elephant --timeout 0 -f services/colab-elephant/prova.py
-colab stop -s elephant      # sempre: la T4 consuma 1,32 CU/h
+colab stop -s elephant      # sempre: la T4 consuma ~0,9 CU/h (misurati in dl-34)
 ```
 
 ## Misure (T4 15 GB, 2 vCPU, 12 GB RAM; due VM nuove)

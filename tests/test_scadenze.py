@@ -180,3 +180,26 @@ def test_lease_scaduto_torna_e_pulizia(banco):
     orologio.t = T0 + ORA + 7 * 86400 + 1
     assert giro(s)["pulizia"] == 1
     assert q.stato_lotto(bid) is None
+
+
+# --- dl-35 (MISURE §Margini)
+
+@pytest.mark.parametrize("n", [150, 300, 600])
+def test_ripiego_finisce_prima_della_scadenza_coi_tempi_misurati(banco, n):
+    """Tempi del ripiego locale in dl-34: ~3 min per il primo elemento, poi ~2,3 s l'uno, un giro ogni `GIRO_S` di al
+    più `MAX_RIPIEGO`. Con 150 elementi il margine fisso di 900 s era bastato per 3 min; con 300 no."""
+    s, q, orologio, servi, _ = banco
+    lotto(q, n, expires_in_s=2 * ORA, fallback="local")
+    fine = []
+
+    async def lento(state, questions, via):
+        orologio.t += 180 if not fine else 2.3
+        fine.append(orologio.t)
+        return await Servi()(state, questions, via)
+
+    s.servi = lento
+    while q.riassunto(orologio.t)["coda"]["queued"] > 0 and orologio.t < T0 + 3 * ORA:
+        giro(s)
+        orologio.t += sc.GIRO_S
+    assert len(fine) == n
+    assert max(fine) <= T0 + 2 * ORA
