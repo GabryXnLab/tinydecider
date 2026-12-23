@@ -52,6 +52,16 @@ class UpstreamError(Exception):
     """Il backend di inferenza ha risposto con un errore (-> 502)."""
 
 
+def _json_stretto(testo: bytes) -> Any:
+    """`json.loads` accetta NaN, infiniti e surrogati spaiati, che poi non si possono inoltrare, salvare né restituire."""
+    try:
+        valore = json.loads(testo)
+        json.dumps(valore, ensure_ascii=False, allow_nan=False).encode()
+    except (ValueError, RecursionError):
+        raise BadRequest("body JSON non valido") from None
+    return valore
+
+
 def _http() -> httpx.AsyncClient:
     global _client
     if _client is None:
@@ -164,7 +174,10 @@ async def _post(path: str, payload: dict) -> dict:
         raise UpstreamError(f"backend non raggiungibile: {exc!r}") from exc
     if r.status_code >= 400:
         raise UpstreamError(f"backend {path} -> HTTP {r.status_code}: {r.text[:300]}")
-    return r.json()
+    try:
+        return r.json()
+    except ValueError:
+        raise UpstreamError(f"backend {path}: risposta non JSON") from None
 
 
 async def _score(model: str, prompt: str, cfg: dict, usage: dict) -> dict[str, float]:
@@ -280,15 +293,28 @@ async def _native(cfg: dict, state: Any, specs: dict, usage: dict) -> dict[str, 
         log.warning("motore nativo non raggiungibile (%r): fallback su llama-swap", exc)
         return None
     if r.status_code == 400:
-        raise BadRequest(r.json().get("error", "richiesta non valida per il motore nativo"))
+        try:
+            messaggio = str(r.json()["error"])
+        except (ValueError, KeyError, TypeError):
+            messaggio = "richiesta non valida per il motore nativo"
+        raise BadRequest(messaggio)
     if r.status_code >= 400:
         log.warning("motore nativo HTTP %s (%s): fallback su llama-swap", r.status_code, r.text[:200])
         return None
-    data = r.json()
-    u = data.get("usage") or {}
-    usage["input_tokens"] += int(u.get("input_tokens") or 0)
-    usage["cached_tokens"] += int(u.get("cached_tokens") or 0)
-    return {qid: _format(spec[0], spec[2], dist) for (qid, spec), dist in zip(specs.items(), data["probabilities"])}
+    try:
+        data = r.json()
+        dists = data["probabilities"]
+        if [len(d) for d in dists] != [len(spec[2]) for spec in specs.values()]:
+            raise ValueError("distribuzioni diverse dalle domande")
+        answers = {qid: _format(spec[0], spec[2], dist) for (qid, spec), dist in zip(specs.items(), dists)}
+        u = data.get("usage") or {}
+        entrati, riusati = int(u.get("input_tokens") or 0), int(u.get("cached_tokens") or 0)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        log.warning("motore nativo: risposta illeggibile (%s): fallback su llama-swap", type(exc).__name__)
+        return None
+    usage["input_tokens"] += entrati
+    usage["cached_tokens"] += riusati
+    return answers
 
 
 async def _answer(model: str, cfg: dict, state: Any, qid: str, spec: tuple, usage: dict) -> tuple[str, dict]:
@@ -361,9 +387,9 @@ async def system_one(request: Request) -> JSONResponse:
 
     started = time.perf_counter()
     try:
-        body = await request.json()
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return _error(400, "body JSON non valido")
+        body = _json_stretto(await request.body())
+    except BadRequest as exc:
+        return _error(400, str(exc))
     if not isinstance(body, dict):
         return _error(400, "il body deve essere un oggetto JSON")
     state = body.get("state")
@@ -371,6 +397,8 @@ async def system_one(request: Request) -> JSONResponse:
     model = body.get("model") or DEFAULT_MODEL
     if state is None or not isinstance(questions, dict) or not questions:
         return _error(400, "state e questions sono obbligatori")
+    if not isinstance(model, str):
+        return _error(400, "model: stringa")
     catalog = _load_catalog()
     cfg = catalog.get(model)
     if cfg is None:

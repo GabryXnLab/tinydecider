@@ -24,7 +24,7 @@ def estrai_chiave(request):
 
 
 def sha256(chiave):
-    return hashlib.sha256(chiave.encode()).hexdigest()
+    return hashlib.sha256(chiave.encode(errors="surrogatepass")).hexdigest()
 
 
 class Chiamanti:

@@ -116,10 +116,12 @@ class Coda:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 yield self._db
+                self._db.execute("COMMIT")
             except BaseException:
-                self._db.execute("ROLLBACK")
+                # Anche un COMMIT fallito (disco pieno) lascerebbe la transazione aperta, e ogni BEGIN dopo fallirebbe.
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
                 raise
-            self._db.execute("COMMIT")
 
     # ── lotti ────────────────────────────────────────────────────────────────
 

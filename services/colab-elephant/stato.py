@@ -5,6 +5,8 @@ Senza argomenti (ogni 15 minuti, da `so-batch-stato.timer`): `whoami` (token val
 (saldo intero), `sessions` (quante) → `colab-stato.json`, scritto in modo atomico. Se ci sono sessioni e l'unità
 `so-batch-finestra` è ferma (o sono aperte da oltre `VITA_MAX_S`) sono orfane: `colab stop --all`, più `stop -s` per
 endpoint delle assegnazioni note solo al server se c'è `segno_vm()`, e `orphan_stopped_24h` (finestra mobile di 24 ore).
+Le sessioni con un permesso valido (`~/.local/state/colab/permesso.json`, `permesso.py`) non sono orfane e non si fermano: finché ce n'è uno, al posto di
+`stop --all` uno `stop -s` per ciascuna delle altre.
 `--ferma-tutto` (ExecStopPost dell'unità): lo stesso spegnimento, verifica con `sessions`, aggiorna il file; exit 20 solo se
 una sessione resta aperta.
 
@@ -12,7 +14,7 @@ Mai un login interattivo (la CLI gira con stdin chiuso): se `whoami` fallisce sc
 non misurabile manca dal file, e `GET /v1/systemone/batch` lo mostra come -1.
 
 Variabili: `COLAB_BIN` (predefinito `colab`), `COLAB_STATO_JSON` (predefinito `data/system-one/colab-stato.json`),
-`STATO_SYSTEMCTL` (predefinito `systemctl`), `STATO_UNITA` (predefinito `so-batch-finestra`).
+`STATO_SYSTEMCTL` (predefinito `systemctl`), `STATO_UNITA` (predefinito `so-batch-finestra`), `COLAB_PERMESSO_JSON`.
 Solo libreria standard.
 """
 from __future__ import annotations
@@ -21,12 +23,12 @@ import json
 import logging
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
+import permesso
 from finestra import Colab, segno_vm
 
 QUI = Path(__file__).resolve().parent
@@ -87,19 +89,8 @@ def saldo(testo: str) -> int | None:
 
 
 def unita_attiva() -> bool | None:
-    """True se la finestra gira, False se è ferma, None se systemd non risponde. Non `is-active`: un oneshot resta
-    `activating` per tutta la corsa e `deactivating` nell'ExecStopPost, mai `active` (systemd.service(5))."""
-    cmd = os.environ.get("STATO_SYSTEMCTL") or "systemctl"
-    unita = os.environ.get("STATO_UNITA") or "so-batch-finestra"
-    try:
-        r = subprocess.run([cmd, "--user", "show", "-p", "ActiveState", "--value", unita], stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    stato = r.stdout.strip()
-    if r.returncode != 0 or not stato:
-        return None
-    return stato not in ("inactive", "failed")
+    """La finestra (`STATO_UNITA`): vedi `permesso.unita_attiva`."""
+    return permesso.unita_attiva(os.environ.get("STATO_UNITA") or "so-batch-finestra")
 
 
 def misura(colab: Colab) -> dict:
@@ -121,6 +112,15 @@ def misura(colab: Colab) -> dict:
     return campi
 
 
+def estranee(colab: Colab, campi: dict) -> int | None:
+    """Fra le sessioni misurate quelle senza permesso; None se non misurate."""
+    n = campi.get("sessions_open")
+    if not n:
+        return n
+    m = colab.estranee()
+    return n if m is None else m
+
+
 def main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s stato: %(message)s", stream=sys.stderr)
     p = percorso()
@@ -133,18 +133,19 @@ def main(argv: list[str]) -> int:
     if "--ferma-tutto" in argv:
         colab.ferma_tutto(segno_vm().exists())
         campi = misura(colab)
-        if campi.get("sessions_open") == 0:
+        resto = estranee(colab, campi)
+        if resto == 0:
             segno_vm().unlink(missing_ok=True)  # la finestra è finita: niente più di suo da cercare
-        if campi.get("sessions_open", 0) != 0 and campi["auth_ok"]:
+        if resto and campi["auth_ok"]:
             log.warning("ferma-tutto: sessioni ancora aperte")
             esito = STOP
     else:
         campi = misura(colab)
+        resto = estranee(colab, campi)
         if not campi["auth_ok"]:
             log.warning("whoami non valido: auth_ok 0, serve il login del proprietario")
-        elif campi.get("sessions_open", 0) > 0 and (
-                (attiva := unita_attiva()) is False or ora - dati.get("open_since", ora) > VITA_MAX_S):
-            log.warning("%d sessioni orfane (unità %s): stop --all", campi["sessions_open"],
+        elif resto and ((attiva := unita_attiva()) is False or ora - dati.get("open_since", ora) > VITA_MAX_S):
+            log.warning("%d sessioni orfane (unità %s): si fermano", resto,
                         "ferma" if attiva is False else "aperta da oltre 3 ore")
             n = colab.ferma_tutto(segno_vm().exists())
             if n is not None:
@@ -152,13 +153,15 @@ def main(argv: list[str]) -> int:
                     fermate.append(ora)
                     if attiva is False:
                         segno_vm().unlink(missing_ok=True)
-                campi["sessions_open"] = n
+                campi["sessions_open"] = colab.totali
+                resto = n
                 if n != 0:
-                    log.warning("dopo stop --all le sessioni sono ancora %d", n)
+                    log.warning("dopo lo stop le sessioni senza permesso sono ancora %d", n)
 
-    if campi.get("sessions_open", 0) > 0:
+    # `open_since` misura solo le sessioni senza permesso: una permessa lunga non deve far sembrare vecchia la finestra.
+    if resto:
         campi["open_since"] = dati.get("open_since", ora)
-    elif "sessions_open" not in campi and "open_since" in dati:
+    elif resto is None and "open_since" in dati:
         campi["open_since"] = dati["open_since"]  # non misurato: si tiene
     scrivi(p, {**campi, "orphan_stopped_24h": len(fermate), "orphan_stops": fermate,
                "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ora))})

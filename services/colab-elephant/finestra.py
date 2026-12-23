@@ -2,14 +2,14 @@
 """Finestra Colab della coda batch di System One (handoff decisioni-a-livelli, ARCHITETTURA §6). Gira sull'host.
 
 Passi: 0 coda idonea (`colab_eligible` di `GET /v1/systemone/batch`; zero → esce 0 senza toccare Colab), 1 `whoami`
-e `usage`, 2 nessuna sessione aperta, 3 `new` (3 tentativi), 4 upload e avvio fino a `PRONTO`, 5 canarino, 6 ciclo
+e `usage`, 2 nessuna sessione aperta (una con permesso valido, `permesso.py`, → esce 21 senza fermare niente), 3 `new` (3 tentativi), 4 upload e avvio fino a `PRONTO`, 5 canarino, 6 ciclo
 `_lease` → `lotto-N.jsonl` → `svuota.py` → `FATTO-N` → `esiti-N.jsonl` → `_results`, 7 (`finally`) `stop`, verifica
 con `sessions`, `stop --all` se serve, `_window end`.
 
 Codici d'uscita: 0 riuscita (anche a coda vuota o a tempo finito), 1 System One non raggiungibile all'inizio,
 10 token (nessun nuovo tentativo: serve il proprietario), 11 GPU non disponibile, 12 CU sotto `colab.cu_min`,
 13 avvio o canarino falliti, 14 ciclo interrotto (gli esiti consegnati restano, i lease tornano in coda), 20 stop non
-confermato.
+confermato, 21 sessione di un altro lavoro con permesso valido. Nessuna chiusura ferma sessioni con permesso valido.
 
 Lo stato della VM si legge dai suoi file (`PRONTO`, `ERRORE`, `CANARINO`, `FATTO-N`), mai dall'esito di `colab exec`
 (issue #220: «Connection was lost» con la VM che lavora). SIGTERM e SIGINT diventano un'eccezione che passa dal
@@ -35,6 +35,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import permesso
+
 QUI = Path(__file__).resolve().parent
 RADICE = QUI.parent.parent
 SESSIONE = "so-batch"
@@ -45,6 +47,7 @@ CU_ORA_T4 = 0.93         # consumo della T4 misurato col saldo in dl-34 (0,33 CU
                          # è una stima sul tempo di VM; `usage` dice 1,32/h, ma il saldo scende meno
 PRONTO_S = 1200          # tetto del passo 4: `PRONTO` è arrivato a 309-662 s, quasi tutto download (90-420 s) (MISURE §Margini)
 OK, ERRORE_SO, TOKEN, GPU, CU, AVVIO, PARZIALE, STOP = 0, 1, 10, 11, 12, 13, 14, 20
+PERMESSA = 21
 CODICE_DEL_PASSO = {0: ERRORE_SO, 1: TOKEN, 2: STOP, 3: GPU, 4: AVVIO, 5: AVVIO, 6: PARZIALE}
 
 log = logging.getLogger("finestra")
@@ -120,6 +123,7 @@ class Colab:
     def __init__(self):
         self.bin = os.environ.get("COLAB_BIN") or "colab"
         self.figli: list[subprocess.Popen] = []
+        self.totali: int | None = None  # sessioni rimaste dopo l'ultimo `ferma_tutto`, permesse comprese
 
     def __call__(self, *args: str, timeout: float = 120) -> subprocess.CompletedProcess:
         try:
@@ -147,33 +151,54 @@ class Colab:
                     p.wait()
         self.figli.clear()
 
-    def aperte(self) -> list[str] | None:
-        """Endpoint delle assegnazioni aperte sul server (righe `[nome] endpoint | …`), o None se `sessions` non
-        risponde."""
+    def elenco(self) -> list[tuple[str, str]] | None:
+        """(nome, endpoint) delle assegnazioni aperte sul server (righe `[nome] endpoint | …`; nome `?` se la CLI locale
+        non la conosce), o None se `sessions` non risponde."""
         r = self("sessions")
         if r.returncode != 0:
             return None
-        return [riga.split("] ", 1)[1].split(" | ", 1)[0] for riga in r.stdout.splitlines()
+        return [(riga[1:].split("] ", 1)[0], riga.split("] ", 1)[1].split(" | ", 1)[0]) for riga in r.stdout.splitlines()
                 if riga.startswith("[") and not riga.startswith("[colab]") and "] " in riga]
 
     def sessioni(self) -> int | None:
         """Sessioni aperte, o None se `sessions` non risponde."""
-        aperte = self.aperte()
+        aperte = self.elenco()
         return None if aperte is None else len(aperte)
+
+    def estranee(self) -> int | None:
+        """Sessioni aperte senza un permesso valido, o None se `sessions` non risponde."""
+        aperte = self.elenco()
+        if aperte is None:
+            return None
+        coperte = permesso.sessioni_coperte()
+        return sum(nome not in coperte for nome, _ in aperte)
 
     def autenticata(self) -> bool:
         r = self("whoami")
         return r.returncode == 0 and "auth/colaboratory" in r.stdout
 
     def ferma_tutto(self, anche_del_server: bool) -> int | None:
-        """`stop --all` scorre solo le sessioni dello stato locale della CLI. Un'assegnazione che conosce solo il
-        server (`[?]`: `new` ucciso fra l'assegnazione e il salvataggio, o uscito per `ReadTimeout` con la VM già
-        assegnata) si ferma per endpoint con `stop -s`, se `anche_del_server` (vedi `segno_vm`)."""
-        self("stop", "--all", timeout=300)
+        """Ferma le sessioni senza permesso e restituisce quante ne restano (None se non si sa). `stop --all` solo se
+        nessun permesso è valido: scorre le sessioni dello stato locale della CLI, anche quelle permesse. Un'assegnazione
+        che conosce solo il server (`[?]`: `new` ucciso fra l'assegnazione e il salvataggio, o uscito per `ReadTimeout`
+        con la VM già assegnata) si ferma per endpoint con `stop -s`, se `anche_del_server` (vedi `segno_vm`)."""
+        coperte = permesso.sessioni_coperte()
+        if not coperte:
+            self("stop", "--all", timeout=300)
+        else:
+            for nome, _ in self.elenco() or []:
+                if nome != "?" and nome not in coperte:
+                    self("stop", "-s", nome, timeout=300)
         if anche_del_server:
-            for endpoint in self.aperte() or []:
-                self("stop", "-s", endpoint, timeout=300)
-        return self.sessioni()
+            for nome, endpoint in self.elenco() or []:
+                if nome not in coperte:
+                    self("stop", "-s", endpoint, timeout=300)
+        rimaste = self.elenco()
+        if rimaste is None:
+            self.totali = None
+            return None
+        self.totali = len(rimaste)
+        return sum(nome not in coperte for nome, _ in rimaste)
 
     def file_vm(self) -> set[str]:
         r = self("ls", "-s", SESSIONE, VM)
@@ -256,9 +281,14 @@ class Finestra:
 
     def svuota_sessioni(self) -> None:
         self.segna(2, "sessioni")
-        n = self.colab.sessioni()
+        aperte = self.colab.elenco()
+        coperte = permesso.sessioni_coperte()
+        if any(nome in coperte for nome, _ in aperte or []):
+            self.toccata = False  # niente di suo aperto: la chiusura non deve toccare Colab
+            raise Esito(PERMESSA, "sessione di un altro lavoro con permesso valido: nessuna VM, nessuno stop")
+        n = None if aperte is None else len(aperte)
         if n:
-            log.info("passo 2: %d sessioni già aperte, stop --all", n)
+            log.info("passo 2: %d sessioni già aperte, si fermano", n)
             n = self.colab.ferma_tutto(segno_vm().exists())
         if n != 0:
             raise Esito(STOP, f"sessioni non svuotate ({n})")
@@ -275,7 +305,7 @@ class Finestra:
                 self.segna(3, "VM aperta al tentativo %d", tentativo)
                 return
             log.info("passo 3: new non riuscito al tentativo %d (exit %d)", tentativo, r.returncode)
-            if self.colab.sessioni():  # un `new` fallito può aver assegnato lo stesso una VM
+            if self.colab.estranee():  # un `new` fallito può aver assegnato lo stesso una VM
                 self.colab.ferma_tutto(True)
             if tentativo < 3:
                 time.sleep(_secondi("FINESTRA_NEW_ATTESA_S", 300))
@@ -401,13 +431,13 @@ class Finestra:
             log.warning("passo 7: login non valido: nessuno stop, la VM la rilascia il guardiano")
             return STOP
         self.colab("stop", "-s", SESSIONE, timeout=300)
-        n = self.colab.sessioni()
+        n = self.colab.estranee()
         if n != 0:
-            log.info("passo 7: dopo stop -s le sessioni sono %s, stop --all", n)
+            log.info("passo 7: dopo stop -s le sessioni sono %s, si fermano", n)
             n = self.colab.ferma_tutto(self.aperta or segno_vm().exists())
         if n == 0:
             segno_vm().unlink(missing_ok=True)
-            log.info("passo 7: nessuna sessione aperta")
+            log.info("passo 7: nessuna sessione aperta senza permesso")
             return codice
         if n is None and not self.aperta:
             # Token scaduto prima di `new`: `sessions` non risponde, ma questa finestra non ha aperto niente.

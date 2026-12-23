@@ -13,8 +13,39 @@ si fa a job (apri, elabora il lotto, scarica gli esiti, chiudi). Stato della ris
 - `finestra.py` (gira sull'host, non nella VM): la finestra della coda batch (handoff `decisioni-a-livelli`, ARCHITETTURA §6),
   passi 0-7 e codici d'uscita nel docstring; CLI da `COLAB_BIN`. `canarino.jsonl`: 12 casi di `eval/decisions.json` che
   Elephant ha deciso giusti in `dl-05`. Prova con la CLI finta: `tests/test_finestra.py`.
-- `stato.py` (host): `whoami`/`usage`/`sessions` → `data/system-one/colab-stato.json` (atomico, ogni 15 minuti da `so-batch-stato.timer`); sessioni con l'unità `so-batch-finestra` ferma sono orfane: `stop --all` e `orphan_stopped_24h`. `--ferma-tutto` è l'`ExecStopPost` dell'unità. Mai un login: token non valido → `auth_ok: 0`, exit 0. Unità e timer in `deploy/`, installati (non abilitati) da `make batch-unit`. Prova: `tests/test_stato_colab.py`.
+- `stato.py` (host): `whoami`/`usage`/`sessions` → `data/system-one/colab-stato.json` (atomico, ogni 15 minuti da `so-batch-stato.timer`); sessioni con l'unità `so-batch-finestra` ferma e senza permesso sono orfane: `stop --all` (o `stop -s` una per una se c'è un permesso valido) e `orphan_stopped_24h`. `--ferma-tutto` è l'`ExecStopPost` dell'unità. Mai un login: token non valido → `auth_ok: 0`, exit 0. Unità e timer in `deploy/`, installati (non abilitati) da `make batch-unit`. Prova: `tests/test_stato_colab.py`.
+- `permesso.py` (host): il permesso delle sessioni di altri lavori, sotto.
 - `prova.py`: richiesta di riferimento del README del GGUF e portata sui corpi di `stati.jsonl` (concorrenze `CONC`).
+
+## Permesso delle sessioni
+
+L'account Colab è uno solo: `stato.py` e `finestra.py` fermano ogni sessione che non ha un permesso valido. Chi apre
+una VM lo scrive **prima** di `colab new` e lo toglie dopo lo stop. File `~/.local/state/colab/permesso.json`
+(`COLAB_PERMESSO_JSON` per le prove):
+
+```json
+{"permessi": [
+  {"sessione": "mio-job", "scade": "2026-01-01T12:00:00+01:00", "unita": "mio-job.service"},
+  {"sessione": "render-4242", "scade": "2026-01-01T11:00:00+00:00", "pid": 4242}
+]}
+```
+
+Una voce vale se: `sessione` è il nome dato a `colab new -s` (lettere, cifre, `_.-`); `scade` è ISO 8601 **con fuso** ed
+è futura; e l'unità `systemd --user` `unita` gira (stato diverso da `inactive`/`failed`) oppure, senza `unita`, il
+processo `pid` è vivo. Se systemd non risponde una voce con `unita` vale fino a `scade`. Voce non valida, file assente o
+illeggibile: la sessione è orfana come sempre. Con almeno un permesso valido non si usa `stop --all`; `finestra.py`, se
+una sessione permessa è aperta, esce 21 senza aprire né fermare niente.
+
+Ogni client aggiunge e toglie solo la sua voce, con sostituzione atomica sotto `flock` su `permesso.json.lock`:
+
+```bash
+P=services/colab-elephant/permesso.py
+python3 "$P" concedi --sessione mio-job --minuti 180 --unita mio-job.service   # oppure --pid $$
+python3 "$P" togli --sessione mio-job
+```
+
+Da Python (questa cartella in `sys.path`): `permesso.concedi(sessione, durata_s, unita=None, pid=None)`,
+`permesso.togli(sessione)`, `permesso.sessioni_coperte()`. `concedi` su un nome già presente lo rinnova.
 
 CLI fissata alla 0.8.1 (la 1.0.0 obbliga a rifare il login e a creare un progetto GCP, issue #289):
 `uv tool install --force google-colab-cli==0.8.1 --with keyrings.alt`.

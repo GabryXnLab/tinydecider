@@ -46,10 +46,11 @@ def leggi_sorgente(sorgente):
             return _leggi_env(os.path.expanduser(percorso), var)
     except OSError:
         return []
-    log.error("sorgente di chiavi non riconosciuta: %s", tipo)
+    log.error("sorgente di chiavi non riconosciuta: serve file:… o env:…:VAR")
     return []
 
 
+PAUSA_MAX_S = 86400
 PAUSA_CHIAVE_ROTTA_S = 3600   # 401/402/403 del provider: la chiave non va, riprovarla a breve non serve
 
 
@@ -64,6 +65,15 @@ def secondi_retry_after(valore):
         return max(1, int(email.utils.parsedate_to_datetime(v).timestamp() - time.time()))
     except (TypeError, ValueError):
         return None
+
+
+def _nome_sorgente(sorgente):
+    """Ciò che di una sorgente si può scrivere nel log: una chiave messa al posto della sorgente resta fuori."""
+    if sorgente.startswith("file:"):
+        return sorgente
+    if sorgente.startswith("env:"):
+        return sorgente.rsplit(":", 1)[0]
+    return "una sorgente non riconosciuta"
 
 
 def _sha(chiave):
@@ -84,7 +94,7 @@ class Pool:
         for s in self.sorgenti:
             trovate = leggi_sorgente(s)
             if not trovate:
-                log.warning("provider %s: 0 chiavi da %s", self.provider, s.rsplit(":", 1)[0] if s.startswith("env:") else s)
+                log.warning("provider %s: 0 chiavi da %s", self.provider, _nome_sorgente(s))
             for k in trovate:
                 if _sha(k) not in visti:
                     visti.add(_sha(k))
@@ -105,14 +115,17 @@ class Pool:
                 return i, self.chiavi[i]
         return None
 
-    def pausa(self, indice, stato, retry_after=None):
-        """Mette in pausa la chiave: 429 per retry-after o pausa_chiave_s; 401/402/403 per un'ora."""
+    def pausa(self, chiave, stato, retry_after=None):
+        """Mette in pausa la chiave: 429 per retry-after (al più un giorno) o pausa_chiave_s; 401/402/403 per un'ora.
+        Si passa la chiave e non l'indice: con un SIGHUP a richiesta in volo l'indice indica un'altra chiave."""
+        if chiave not in self.chiavi:
+            return
         if stato == 429:
-            s = secondi_retry_after(retry_after) or max(1, int(self.pausa_s))
+            s = min(secondi_retry_after(retry_after) or max(1, int(self.pausa_s)), PAUSA_MAX_S)
         else:
             s = PAUSA_CHIAVE_ROTTA_S
-        self.pause[_sha(self.chiavi[indice])] = time.time() + s
-        log.warning("provider %s: chiave %d in pausa per %d s (stato %s)", self.provider, indice, s, stato)
+        self.pause[_sha(chiave)] = time.time() + s
+        log.warning("provider %s: chiave %d in pausa per %d s (stato %s)", self.provider, self.chiavi.index(chiave), s, stato)
         if self.su_cambio:
             self.su_cambio()
 
