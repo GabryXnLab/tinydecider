@@ -79,10 +79,17 @@ def load_livelli(path: Path = SOURCE) -> dict:
     return cfg
 
 
+def scrivi_atomico(percorso: Path, testo: str) -> None:
+    """Chi legge (system-one, a ogni richiesta) vede il file vecchio o quello nuovo, mai uno a metà."""
+    tmp = percorso.with_name(percorso.name + ".tmp")
+    tmp.write_text(testo)
+    tmp.replace(percorso)
+
+
 def render_livelli(out_dir: Path, path: Path = SOURCE) -> Path:
     cfg = load_livelli(path)
     out_dir.mkdir(parents=True, exist_ok=True)
     dest = out_dir / "livelli.json"
-    dest.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+    scrivi_atomico(dest, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
     print(f"[render] {dest} (urgente: {' -> '.join(cfg['urgente']['catena'])})")
     return dest

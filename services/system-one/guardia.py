@@ -24,11 +24,11 @@ _PATTERN: list[tuple[str, re.Pattern]] = [
     ("telegram", re.compile(r"(?<![0-9])[0-9]{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])")),
     ("slack", re.compile(_NON_ALNUM + r"xox[abposre]-[A-Za-z0-9-]{10,}")),
     # Credenziali dentro un URL (`schema://utente:password@host`); `:***@` dei log di CI è una maschera.
-    ("url", re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]+:(?![*•#xX.\-]+@)[^\s/@]+@")),
+    ("url", re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]*:(?![*•#xX.\-]+@)[^\s/@]+@")),
     ("bearer", re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}", re.I)),
     # Anche la forma JSON (`"password": "v"`, o con virgolette escapate dentro una stringa).
     ("coppia", re.compile(
-        r"(?:password|passwd|token|secret|api[_-]?key)[\"'\\]*\s*[:=]\s*[\"'\\]*" + _SOLO_MASCHERA
+        r"(?:password|passwd|token|secret(?:[_-]?(?:access[_-]?)?key)?|api[_-]?key)[\"'\\]*\s*[:=]\s*[\"'\\]*" + _SOLO_MASCHERA
         + r"[^\s\"',;\\]{8,}", re.I)),
 ]
 

@@ -87,7 +87,7 @@ aggiunte e i client devono ignorare i campi che non conoscono.
 
 | codice | quando |
 |---|---|
-| `400` | `X-Service-Tier` con valore non ammesso, body JSON non valido, `state`/`questions` mancanti, domanda malformata (tipo non supportato, criteri mancanti o del tipo sbagliato, >26 opzioni), modello sconosciuto, stato oltre il contesto del motore (8192 token) |
+| `400` | `X-Service-Tier` con valore non ammesso, body JSON non valido (anche `NaN`, infiniti, surrogati spaiati o annidamento smisurato), `model` non stringa, `state`/`questions` mancanti, domanda malformata (tipo non supportato, criteri mancanti o del tipo sbagliato, >26 opzioni), modello sconosciuto, stato oltre il contesto del motore (8192 token) |
 | `401` | API key errata |
 | `502` | backend di inferenza irraggiungibile o in errore |
 | `504` | timeout del backend (`HTTP_TIMEOUT`, default 600 s) |

@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
@@ -94,7 +95,8 @@ def banco(client, tmp_path, monkeypatch):
     env = {**os.environ, "COLAB_BIN": str(FINTO), "FINTO_COLAB_STATO": str(stato), "FINTO_COLAB_GUASTO": "",
            "SYSTEM_ONE_URL": f"http://127.0.0.1:{server.server_port}", "SYSTEM_ONE_API_KEY": CHIAVE,
            "ELEPHANT_URL": elephant.url, "LIVELLI_JSON": str(pol), "FINESTRA_SONDA_S": "0.05",
-           "FINESTRA_NEW_ATTESA_S": "0", "FINESTRA_PRONTO_S": "10"}
+           "FINESTRA_NEW_ATTESA_S": "0", "FINESTRA_PRONTO_S": "10",
+           "COLAB_PERMESSO_JSON": str(tmp_path / "permesso.json")}
 
     class Banco:
         pass
@@ -447,3 +449,63 @@ def test_stima_cu_vicina_al_saldo_misurato():
     ora = finestra_mod().CU_ORA_T4
     assert abs(867 / 3600 * ora - 0.22) <= 0.01
     assert abs(407 / 3600 * ora - 0.11) <= 0.01
+
+
+# --- permesso condiviso: la sessione di un altro lavoro (qui provata col `pid` di pytest) non si tocca
+
+
+def altra_sessione(banco, nome="lavoro", permessa=True):
+    banco.stato.mkdir(parents=True, exist_ok=True)
+    f = banco.stato / "sessioni.json"
+    s = json.loads(f.read_text()) if f.exists() else {}
+    s[nome] = {"gpu": "T4", "endpoint": f"finto-{nome}"}
+    f.write_text(json.dumps(s))
+    if permessa:
+        p = Path(banco.env["COLAB_PERMESSO_JSON"])
+        scade = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        p.write_text(json.dumps({"permessi": [{"sessione": nome, "scade": scade, "pid": os.getpid()}]}))
+
+
+def test_sessione_permessa_codice_21_senza_stop(banco):
+    banco.accoda(2)
+    altra_sessione(banco)
+    altra_sessione(banco, "orfana", permessa=False)
+    r = banco.gira()
+    assert r.returncode == 21, r.stderr
+    assert not any(x.startswith(("stop", "new")) for x in banco.chiamate())
+    assert sorted(sessioni_aperte(banco)) == ["lavoro", "orfana"]
+    assert not segno(banco).exists()
+
+
+@pytest.mark.parametrize("guasto,codice", [("gpu", 11), ("cu", 12)])
+def test_chiusura_non_ferma_la_permessa(banco, guasto, codice):
+    """Permesso scritto prima del `new`, sessione comparsa dopo il passo 2 (o uscita prima): le chiusure la lasciano."""
+    banco.accoda(2)
+    if guasto == "cu":
+        altra_sessione(banco)
+        r = banco.gira(FINTO_COLAB_GUASTO=guasto)
+    else:
+        altra_sessione(banco)
+        (banco.stato / "sessioni.json").write_text("{}")  # non ancora aperta: compare durante i tentativi di `new`
+        finto = banco.stato.parent / "colab-con-arrivo"
+        finto.write_text(f"""#!/bin/sh
+[ "$1" = new ] && printf '%s' '{{"lavoro": {{"gpu": "T4", "endpoint": "finto-lavoro"}}}}' > "{banco.stato}/sessioni.json"
+exec {sys.executable} {FINTO} "$@"
+""")
+        finto.chmod(0o755)
+        r = banco.gira(FINTO_COLAB_GUASTO=guasto, COLAB_BIN=str(finto))
+    assert r.returncode == codice, r.stderr
+    assert "stop --all" not in banco.chiamate() and "stop -s lavoro" not in banco.chiamate()
+    assert "stop -s finto-lavoro" not in banco.chiamate()
+    assert list(sessioni_aperte(banco)) == ["lavoro"]
+
+
+def test_sessione_non_permessa_con_permesso_di_altri_si_ferma(banco):
+    """Il permesso c'è ma la sua sessione non è aperta: l'orfana si ferma per nome e la finestra gira."""
+    banco.accoda(2)
+    altra_sessione(banco)
+    (banco.stato / "sessioni.json").write_text(json.dumps({"vecchia": {"gpu": "T4", "endpoint": "finto-vecchia"}}))
+    r = banco.gira()
+    assert r.returncode == 0, r.stderr
+    assert "stop -s vecchia" in banco.chiamate() and "stop --all" not in banco.chiamate()
+    assert sessioni_aperte(banco) == {}

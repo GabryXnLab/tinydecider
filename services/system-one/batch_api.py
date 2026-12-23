@@ -115,10 +115,7 @@ def _valida_lotto(body: dict) -> tuple[list[dict], dict]:
 
 
 def _oggetto(testo: bytes) -> dict:
-    try:
-        body = json.loads(testo)
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        raise so.BadRequest("body JSON non valido") from None
+    body = so._json_stretto(testo)
     if not isinstance(body, dict):
         raise so.BadRequest("il body deve essere un oggetto JSON")
     return body
@@ -217,16 +214,19 @@ async def lease(request: Request) -> JSONResponse:
 
 def _lease_pulito(massimo: int, ttl: int) -> dict:
     # In un thread: guardia su 500 stati da ~3 KB tiene ~0,45 s di CPU (REVISIONE-F2 R1).
-    lease_id, elementi = _la_coda().prendi_lease(massimo, ttl)
-    # Escono verso Colab sia lo stato sia domande, istruzioni e criteri: la guardia li vede tutti (reperto R1).
-    sporchi = [e["item_id"] for e in elementi if guardia.controlla(e["state"]) or guardia.controlla(e["questions"])]
-    if sporchi:
-        _la_coda().segna_locale(sporchi)
-        so.log.info("batch: %d elementi con segreto riconosciuto tornano in coda come local_only", len(sporchi))
-    scartati = set(sporchi)
-    puliti = [{"item_id": e["item_id"], "state": e["state"], "questions": e["questions"]}
-              for e in elementi if e["item_id"] not in scartati]
-    return {"lease_id": lease_id, "items": puliti}
+    while True:
+        lease_id, elementi = _la_coda().prendi_lease(massimo, ttl)
+        # Escono verso Colab sia lo stato sia domande, istruzioni e criteri: la guardia li vede tutti (reperto R1).
+        sporchi = [e["item_id"] for e in elementi if guardia.controlla(e["state"]) or guardia.controlla(e["questions"])]
+        if sporchi:
+            _la_coda().segna_locale(sporchi)
+            so.log.info("batch: %d elementi con segreto riconosciuto tornano in coda come local_only", len(sporchi))
+        scartati = set(sporchi)
+        puliti = [{"item_id": e["item_id"], "state": e["state"], "questions": e["questions"]}
+                  for e in elementi if e["item_id"] not in scartati]
+        # Una presa tutta di segreti non è una coda vuota: la finestra si fermerebbe lasciando indietro gli altri.
+        if puliti or not elementi:
+            return {"lease_id": lease_id, "items": puliti}
 
 
 @router.post("/v1/systemone/batch/_results")

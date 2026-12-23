@@ -13,6 +13,7 @@ import os
 import time
 
 log = logging.getLogger("llm-gateway")
+ALIAS_MAX = 100
 RIFIUTATE_PRIMA = ("gateway_budget", "gateway_permission", "gateway_model")   # non contano nel minuto
 CAMPI = ("ts", "chiamante", "formato", "alias", "provider", "modello", "chiave", "stato", "token_in", "token_cache",
          "token_out", "costo_usd", "ms", "ripiego", "stream", "errore")
@@ -104,7 +105,7 @@ class Consumi:
             coda.popleft()
         rpm = voce.get("rpm")
         if rpm is not None and len(coda) >= rpm:
-            return max(1, math.ceil(coda[0] + 60 - t))
+            return max(1, math.ceil(coda[0] + 60 - t)) if coda else 60
         g, m = self.spesa(nome, t)
         d = _utc(t)
         if voce.get("budget_giorno_usd") is not None and g >= voce["budget_giorno_usd"]:
@@ -119,6 +120,8 @@ class Consumi:
     def scrivi(self, nome, formato, alias, t0, ms, stato, errore, esito=None, ripiego=0):
         """Costruisce la riga, aggiorna i contatori e la appende al registro. Un errore di scrittura si registra nel journal
         (solo il tipo) e non fa fallire la richiesta."""
+        if alias is not None:   # viene dal chiamante: lungo a piacere e non sempre codificabile
+            alias = alias[:ALIAS_MAX].encode(errors="replace").decode()
         usage = esito.usage if esito and esito.usage else (0, 0, 0)
         usd = costo(self.cfg, esito.provider, esito.modello, usage, t0) if esito else 0.0
         r = {"ts": _utc(t0).strftime("%Y-%m-%dT%H:%M:%S.") + f"{int(t0 * 1000) % 1000:03d}Z", "chiamante": nome,
@@ -130,7 +133,10 @@ class Consumi:
         try:
             if self.fd is None:
                 os.makedirs(os.path.dirname(self.percorso), mode=0o700, exist_ok=True)
-                self.fd = os.open(self.percorso, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+                self.fd = os.open(self.percorso, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+                fine = os.fstat(self.fd).st_size
+                if fine and os.pread(self.fd, 1, fine - 1) != b"\n":   # riga a metà di un processo ucciso: si chiude
+                    os.write(self.fd, b"\n")
             os.write(self.fd, riga_json(r).encode())
         except OSError as e:
             log.error("consumi.jsonl non scritto (%s)", type(e).__name__)

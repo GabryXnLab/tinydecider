@@ -102,7 +102,7 @@ class Inoltro:
                 raise Recuperabile("5xx", resp.status, chiave=esito.chiave)
             if resp.status in STATI_CHIAVE:
                 if esito.chiave is not None:
-                    pool.pausa(esito.chiave, resp.status, resp.headers.get("retry-after"))
+                    pool.pausa(chiave, resp.status, resp.headers.get("retry-after"))
                 raise Recuperabile("chiave", resp.status, resp.headers.get("retry-after"), esito.chiave)
             hr = _intestazioni_restituite(resp.headers)
             hr.update({"x-llm-provider": provider, "x-llm-model": modello, "x-llm-ripiego": str(ripiego)})
@@ -127,18 +127,26 @@ class Inoltro:
         finally:
             resp.release()
 
+    @staticmethod
+    def _tronca(request, sr, esito):
+        """Flusso del provider interrotto: si chiude la connessione senza il terminatore, altrimenti aiohttp
+        completerebbe la risposta e il chiamante la prenderebbe per intera."""
+        esito.errore = "interrotto"
+        if request.transport is not None:
+            request.transport.close()
+        return sr
+
     async def _grezzo(self, request, resp, hr, esito):
         sr = web.StreamResponse(status=resp.status, headers=hr)
         await sr.prepare(request)
         try:
             async for pezzo in resp.content.iter_any():
                 await sr.write(pezzo)
-        except (aiohttp.ClientError, asyncio.TimeoutError):
-            esito.errore = "interrotto"
-            return sr
-        except ConnectionResetError:
+        except ConnectionResetError:   # prima di ClientError: la ClientConnectionResetError di aiohttp è entrambe
             esito.errore = "chiamante_chiuso"
             return sr
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return self._tronca(request, sr, esito)
         await sr.write_eof()
         return sr
 
@@ -163,12 +171,11 @@ class Inoltro:
                         evento, dati = b"", []
             if evento + resto:
                 await self._evento(sr, evento + resto, dati, formato, togli, esito)
-        except (aiohttp.ClientError, asyncio.TimeoutError):
-            esito.errore = "interrotto"
-            return sr
-        except ConnectionResetError:
+        except ConnectionResetError:   # prima di ClientError: la ClientConnectionResetError di aiohttp è entrambe
             esito.errore = "chiamante_chiuso"
             return sr
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return self._tronca(request, sr, esito)
         await sr.write_eof()
         return sr
 

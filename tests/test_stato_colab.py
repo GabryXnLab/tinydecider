@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -23,7 +24,9 @@ def banco(tmp_path):
     # `active`; senza bus utente exit 1 e niente su stdout. Lo stato dell'unità sta nel file `<systemctl>.attiva`.
     sistemctl.write_text("""#!/bin/sh
 [ -e "$0.guasto" ] && { echo "Failed to connect to bus: No medium found" >&2; exit 1; }
-stato=$(cat "$0.attiva" 2>/dev/null || echo inactive)
+for u; do :; done
+file="$0.attiva"; [ "$u" = so-batch-finestra ] || file="$0.attiva.$u"
+stato=$(cat "$file" 2>/dev/null || echo inactive)
 case "$*" in
   *is-active*) case "$*" in *--quiet*) ;; *) echo "$stato";; esac; [ "$stato" = active ] && exit 0 || exit 3;;
   *show*) echo "$stato";;
@@ -40,7 +43,10 @@ esac
     b.unita = Path(str(sistemctl) + ".attiva")
     b.bus_giu = Path(str(sistemctl) + ".guasto")
     b.env = {**os.environ, "COLAB_BIN": str(FINTO), "FINTO_COLAB_STATO": str(b.cartella), "FINTO_COLAB_GUASTO": "",
-             "COLAB_STATO_JSON": str(b.json), "STATO_SYSTEMCTL": str(sistemctl)}
+             "COLAB_STATO_JSON": str(b.json), "STATO_SYSTEMCTL": str(sistemctl),
+             "COLAB_PERMESSO_JSON": str(tmp_path / "permesso.json")}
+    b.permesso = tmp_path / "permesso.json"
+    b.unita_di = lambda nome, stato: Path(f"{sistemctl}.attiva.{nome}").write_text(stato + "\n")
 
     def gira(*args, **env):
         return subprocess.run([sys.executable, str(STATO), *args], env={**b.env, **env}, capture_output=True,
@@ -208,3 +214,139 @@ def test_kill_9_della_finestra_coperto_da_exec_stop_post_e_da_stato(banco):
         banco.unita.write_text("failed\n")
         banco.gira(*args)
         assert banco.stato()["sessions_open"] == 0
+
+
+# --- permesso condiviso (`permesso.py`): sessioni di altri lavori sullo stesso account
+
+PERMESSO = RADICE / "services" / "colab-elephant" / "permesso.py"
+
+
+def voce(sessione, minuti=60, **chi):
+    scade = datetime.now(timezone.utc) + timedelta(minutes=minuti)
+    return {"sessione": sessione, "scade": scade.isoformat(), **(chi or {"unita": "lavoro.service"})}
+
+
+def permetti(banco, *voci):
+    banco.permesso.write_text(json.dumps({"permessi": list(voci)}))
+
+
+def rimaste(banco):
+    return sorted(json.loads((banco.cartella / "sessioni.json").read_text()))
+
+
+def stop(banco):
+    return [c for c in banco.chiamate() if c.startswith("stop")]
+
+
+@pytest.mark.parametrize("args", [(), ("--ferma-tutto",)])
+@pytest.mark.parametrize("stato_unita", ["active", "activating"])
+def test_permesso_valido_non_si_ferma(banco, args, stato_unita):
+    banco.apri("lavoro")
+    banco.unita_di("lavoro.service", stato_unita)
+    permetti(banco, voce("lavoro"))
+    r = banco.gira(*args)
+    assert r.returncode == 0, r.stderr
+    assert stop(banco) == [] and rimaste(banco) == ["lavoro"]
+    s = banco.stato()
+    assert s["sessions_open"] == 1 and s["orphan_stopped_24h"] == 0 and "open_since" not in s
+
+
+@pytest.mark.parametrize("args", [(), ("--ferma-tutto",)])
+@pytest.mark.parametrize("caso", ["scaduto", "unita ferma", "unita fallita", "file rotto", "forma sbagliata",
+                                  "senza fuso", "senza proprietario", "altra sessione"])
+def test_permesso_non_valido_e_orfana(banco, args, caso):
+    banco.apri("lavoro")
+    banco.unita_di("lavoro.service", {"unita ferma": "inactive", "unita fallita": "failed"}.get(caso, "active"))
+    v = voce("altro" if caso == "altra sessione" else "lavoro", minuti=-1 if caso == "scaduto" else 60)
+    if caso == "senza fuso":
+        v["scade"] = "2099-01-01T00:00:00"
+    if caso == "senza proprietario":
+        del v["unita"]
+    permetti(banco, v)
+    if caso == "file rotto":
+        banco.permesso.write_text('{"permessi": [')
+    if caso == "forma sbagliata":
+        banco.permesso.write_text(json.dumps([v]))
+    r = banco.gira(*args)
+    assert r.returncode == 0, r.stderr
+    assert rimaste(banco) == []
+
+
+def test_piu_sessioni_permesse_e_una_no(banco):
+    for nome in ("uno", "due", "so-batch"):
+        banco.apri(nome)
+    banco.unita_di("lavoro.service", "active")
+    permetti(banco, voce("uno"), {"sessione": "rotta"}, voce("due", pid=os.getpid()))
+    r = banco.gira()
+    assert r.returncode == 0, r.stderr
+    assert stop(banco) == ["stop -s so-batch"]  # mai `stop --all` con un permesso valido
+    assert rimaste(banco) == ["due", "uno"]
+    s = banco.stato()
+    assert s["sessions_open"] == 2 and s["orphan_stopped_24h"] == 1
+
+
+def test_permesso_con_pid_morto_e_orfana(banco):
+    morto = subprocess.Popen([sys.executable, "-c", "pass"])
+    morto.wait()
+    banco.apri("render")
+    permetti(banco, voce("render", pid=morto.pid))
+    banco.gira()
+    assert rimaste(banco) == []
+
+
+def test_orfana_del_server_accanto_a_una_permessa(banco):
+    segno = banco.json.with_name("colab-vm-aperta")
+    segno.parent.mkdir(parents=True, exist_ok=True)
+    segno.touch()
+    banco.apri("lavoro")
+    banco.apri("persa", locale=False)
+    banco.unita_di("lavoro.service", "active")
+    permetti(banco, voce("lavoro"))
+    assert banco.gira("--ferma-tutto").returncode == 0
+    assert stop(banco) == ["stop -s finto-persa"] and rimaste(banco) == ["lavoro"]
+    assert not segno.exists()
+
+
+def test_stop_guasto_accanto_a_una_permessa_esce_20(banco):
+    banco.apri("lavoro")
+    banco.apri("so-batch")
+    banco.unita_di("lavoro.service", "active")
+    permetti(banco, voce("lavoro"))
+    assert banco.gira("--ferma-tutto", FINTO_COLAB_GUASTO="stop").returncode == 20
+
+
+def test_permessa_vecchia_non_invecchia_la_finestra(banco):
+    """Una sessione permessa aperta da ore non deve far superare `VITA_MAX_S` alla finestra che parte dopo."""
+    banco.apri("lavoro")
+    banco.unita_di("lavoro.service", "active")
+    permetti(banco, voce("lavoro"))
+    banco.json.parent.mkdir(parents=True)
+    banco.json.write_text(json.dumps({"open_since": time.time() - 4 * 3600}))
+    banco.gira()
+    banco.apri("so-batch")
+    banco.unita.write_text("activating\n")
+    banco.gira()
+    assert stop(banco) == [] and rimaste(banco) == ["lavoro", "so-batch"]
+
+
+def test_concedi_e_togli_solo_la_propria_voce(banco):
+    def cli(*args):
+        return subprocess.run([sys.executable, str(PERMESSO), *args], env=banco.env, capture_output=True, text=True,
+                              timeout=60)
+
+    voci = lambda: json.loads(banco.permesso.read_text())["permessi"]  # noqa: E731
+    assert cli("concedi", "--sessione", "a", "--minuti", "60", "--unita", "lavoro.service").returncode == 0
+    assert cli("concedi", "--sessione", "b", "--minuti", "60", "--pid", str(os.getpid())).returncode == 0
+    assert cli("concedi", "--sessione", "a", "--minuti", "90", "--unita", "lavoro.service").returncode == 0
+    assert [v["sessione"] for v in voci()] == ["b", "a"]
+    assert datetime.fromisoformat(voci()[1]["scade"]).tzinfo
+    banco.apri("a")
+    banco.apri("b")
+    banco.unita_di("lavoro.service", "active")
+    banco.gira()
+    assert rimaste(banco) == ["a", "b"]
+    assert cli("togli", "--sessione", "b").returncode == 0
+    assert [v["sessione"] for v in voci()] == ["a"]
+    assert cli("concedi", "--sessione", "?", "--minuti", "1", "--pid", "2").returncode == 1
+    assert cli("concedi", "--sessione", "c", "--minuti", "1").returncode == 2
+    assert not list(banco.permesso.parent.glob("permesso.json.??*[!k]")), "file temporaneo rimasto"

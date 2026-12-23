@@ -89,10 +89,12 @@ Passi e misure: `services/colab-elephant/README.md`.
   vuota esce 0 senza aprire una VM.
 - **Codici d'uscita** (`finestra.py`): 0 riuscita (anche a coda vuota o a tempo finito); 1 System One non
   raggiungibile; 10 token Colab non valido; 11 GPU non disponibile; 12 CU sotto `colab.cu_min`; 13 avvio o canarino
-  falliti; 14 ciclo interrotto (gli esiti consegnati restano, i lease tornano in coda); 20 spegnimento non confermato.
+  falliti; 14 ciclo interrotto (gli esiti consegnati restano, i lease tornano in coda); 20 spegnimento non confermato;
+  21 VM di un altro lavoro aperta con permesso valido (nessuna VM, nessuno stop: README del servizio, «Permesso delle
+  sessioni»).
   Gli elementi non consegnati passano dal ripiego locale prima della scadenza.
 - **Ponte dei timer**: finché l'automazione di Iris non è provata (`dl-40`), `so-batch-finestra.timer` (ogni giorno
-  all'orario della finestra) e `so-batch-stato.timer` (ogni 15 minuti, spegne le sessioni orfane) sono abilitati con
+  all'orario della finestra) e `so-batch-stato.timer` (ogni 15 minuti, spegne le sessioni orfane, non quelle con permesso) sono abilitati con
   `systemctl --user enable --now …`. Quando Iris subentra: `systemctl --user disable --now so-batch-finestra.timer
   so-batch-stato.timer`.
 - **Token scaduto** (codice 10, nessun nuovo tentativo, nessun login automatico): serve il proprietario. Aprire `colab

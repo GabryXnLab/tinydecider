@@ -19,7 +19,7 @@ from pathlib import Path
 import yaml
 from jinja2 import Environment, FileSystemLoader
 
-from livelli_config import render_livelli
+from livelli_config import render_livelli, scrivi_atomico
 
 ROOT = Path(__file__).resolve().parent.parent
 CATALOG = ROOT / "config" / "models.yaml"
@@ -88,7 +88,7 @@ def render(catalog: dict) -> None:
     )
     text = env.get_template("llama-swap.yaml.j2").render(**catalog)
     (OUT_DIR / "llama-swap.yaml").write_text(text)
-    (OUT_DIR / "models.json").write_text(json.dumps(catalog, indent=2) + "\n")
+    scrivi_atomico(OUT_DIR / "models.json", json.dumps(catalog, indent=2) + "\n")
     print(f"[render] {OUT_DIR/'llama-swap.yaml'} ({len(catalog['models'])} modelli)")
 
 
@@ -125,10 +125,17 @@ def pull(mid: str) -> None:
         print(f"[pull] {mid}: già presente ({dest})")
         return
     print(f"[pull] {mid}: {url}")
-    cmd = ["curl", "-L", "--fail", "--retry", "3", "--retry-delay", "5", "-C", "-", "-o", str(dest), url]
-    if token:
-        cmd += ["-H", f"Authorization: Bearer {token}"]
-    subprocess.check_call(cmd)
+    # Il nome finale compare solo a scarico finito: un file a metà non si distingue se la HEAD non risponde.
+    # Un `dest` di misura diversa resta al suo posto (può essere in uso) finché quello nuovo non è intero.
+    parziale = dest.with_name(dest.name + ".parz")
+    if expected is not None and parziale.exists() and parziale.stat().st_size > expected:
+        parziale.unlink()   # avanzo di una versione più grande: `-C -` fallirebbe a ogni pull
+    if not (parziale.exists() and parziale.stat().st_size == expected):
+        cmd = ["curl", "-L", "--fail", "--retry", "3", "--retry-delay", "5", "-C", "-", "-o", str(parziale), url]
+        if token:
+            cmd += ["-H", "@-"]   # l'intestazione da stdin: fuori da `ps` e dal testo dell'errore
+        subprocess.run(cmd, check=True, text=True, input=f"Authorization: Bearer {token}\n" if token else None)
+    parziale.replace(dest)
     print(f"[pull] {mid}: completato ({dest})")
 
 
