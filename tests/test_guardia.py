@@ -3,6 +3,7 @@
 I file tracciati sono pubblici: nessun letterale ha la forma di un token vero, i segreti
 di prova si costruiscono a runtime per concatenazione o ripetizione.
 """
+import time
 import json
 from pathlib import Path
 
@@ -191,3 +192,115 @@ def test_positivi_altri_formati(state, atteso):
 ])
 def test_negativi_altri_formati(state):
     assert guardia.controlla(state) is None
+
+
+# Caccia avversaria 2: forme comuni nei log di CI (l'uso tipico dell'urgente) che passavano il confine.
+BASIC = "Basic " + "dXRlbnRl" + "OnNlZ3JldG8x" + "MjM0"
+STRIPE = "sk_" + "live_" + "Ab12" * 6
+GOOGLE_OAUTH = "ya29." + "a0Ab_-9z" * 6
+COOKIE = "session=" + "Zm9vYmFy" * 4
+
+
+@pytest.mark.parametrize("state,atteso", [
+    ("> Authorization: " + BASIC, "basic"),
+    ({"headers": {"Authorization": BASIC}}, "basic"),
+    ("STRIPE=" + STRIPE, "stripe"),
+    ("access " + GOOGLE_OAUTH, "google"),
+    ("< Set-Cookie: " + COOKIE + "; HttpOnly", "cookie"),
+    ({"headers": {"Cookie": "lang=it; " + COOKIE}}, "cookie"),
+])
+def test_positivi_log_http(state, atteso):
+    assert guardia.controlla(state) == atteso
+
+
+@pytest.mark.parametrize("state", [
+    "Basic authentication is not supported",
+    "Authorization: Basic ***",
+    "Cookie: consent banner broken on Safari",
+    "Set-Cookie: theme=dark; Path=/",
+    "sk_live_corto",
+    "ya29.corto",
+])
+def test_negativi_log_http(state):
+    assert guardia.controlla(state) is None
+
+
+# Residui della caccia 2: password corte, `pwd=`, cookie di sessione dal nome qualunque.
+OPACO = "a8F3" + "kQ9z" * 4
+
+
+@pytest.mark.parametrize("state,atteso", [
+    ("password=" + "abc1", "coppia"),
+    ("DB_PASSWORD=" + "pippo", "coppia"),
+    ("password: " + "s3gr3t0", "coppia"),
+    ("password: " + "pippo", "coppia"),
+    ({"password": "ciao"}, "coppia"),
+    ({"nota": "passwd: " + "qwerty" + "\nfine"}, "coppia"),
+    ("mysql://x?pwd=" + "abc1&ssl=1", "coppia"),
+    ("Server=db;Pwd=" + "hunter2hunter" + ";", "coppia"),
+    ("MYSQL_PWD=" + "t0ps3cr", "coppia"),
+    ("Cookie: remember_me=" + OPACO, "cookie"),
+    ("Cookie: sess" + "_" * 300 + "=" + "abcdefgh" * 3, "cookie"),
+    ("Cookie: auth_cookie_token=" + "abcdefgh" * 3, "cookie"),
+    ("< Set-Cookie: rmb=" + OPACO + "; Path=/; HttpOnly", "cookie"),
+    ({"headers": {"Cookie": "lang=it; uid=" + OPACO}}, "cookie"),
+])
+def test_positivi_residui(state, atteso):
+    assert guardia.controlla(state) == atteso
+
+
+@pytest.mark.parametrize("state", [
+    "PWD=/srv/app/build\nOLDPWD=/srv/app",
+    "pwd=$(pwd)",
+    "pwd: ~/progetto",
+    "docker run -v $(pwd):/app immagine",
+    "password=None",
+    "password: null",
+    '{"password": ""}',
+    "password: str, user: str",
+    "password = input('nuova? ')",
+    "password=$PASS",
+    "password: <tua>",
+    "password: reset link sent",
+    "Password: la trovi nel gestore",
+    "password: errata",
+    "token: abc1",
+    "Set-Cookie: theme=dark; Path=/assets/v2/build-20261224/x1; Domain=cdn01.example.test",
+    "Cookie: _ga=GA1.2.1234567890.1766500000; lang=it-IT",
+    "Cookie: consent=accepted-all-categories",
+    {"cookie": "lang=it", "url": "https://example.test/a?build=20261224abcdef0123"},
+])
+def test_negativi_residui(state):
+    assert guardia.controlla(state) is None
+
+
+# Testo di terzi arriva fin qui (lotti e urgente): un pattern quadratico bloccherebbe il servizio per minuti.
+@pytest.mark.parametrize("state", [
+    "cookie" * 10_000,
+    "cookie:" + " " * 60_000 + "!",
+    "cookie=" + "\t" * 60_000 + "\n!",
+    "cookie=" + "sess" * 15_000,
+    "cookie=" + "a=" * 30_000,
+    "password:" * 7_000 + "(",
+    "pwd:" * 15_000 + "(",
+    "pwd=" * 15_000 + "(",
+    "pwd:" + " " * 60_000 + "(",
+    "cookie:" + "é_g" * 20_000,
+    "cookie:" + "éutm" * 15_000,
+    "a://a:" * 10_000,
+    "eyJaaaaa." * 7_000,
+])
+def test_tempo_lineare(state):
+    inizio = time.process_time()
+    guardia.controlla(state)
+    assert time.process_time() - inizio < 1
+
+
+@pytest.mark.parametrize("coda", ["", " fine", "(", ")x"])
+def test_pwd_oltre_il_tetto_resta_un_segreto(coda):
+    assert guardia.controlla("pwd: " + "aB" * 300 + coda) == "coppia"
+
+
+def test_testo_troppo_lungo_non_esce():
+    assert guardia.controlla("a " * (guardia.LUNGHEZZA_MAX // 2)) is None
+    assert guardia.controlla("a " * guardia.LUNGHEZZA_MAX) == "dimensione"

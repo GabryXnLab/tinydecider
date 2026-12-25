@@ -203,3 +203,25 @@ def test_ripiego_finisce_prima_della_scadenza_coi_tempi_misurati(banco, n):
         orologio.t += sc.GIRO_S
     assert len(fine) == n
     assert max(fine) <= T0 + 2 * ORA
+
+
+def test_segnato_dalla_guardia_senza_ripiego_non_si_serve_dopo_la_scadenza(banco):
+    """`fallback: none`: l'elemento diventato `local_only` si serve in locale entro la scadenza, dopo è `expired`."""
+    s, q, orologio, servi, _ = banco
+    bid = lotto(q, 2, expires_in_s=ORA, fallback="none")
+    _, items = q.prendi_lease(1, 600, ora=T0)
+    q.segna_locale([items[0]["item_id"]], ora=T0)
+    orologio.t = T0 + ORA
+    conti = giro(s)
+    assert servi.chiamate == [] and conti["locali"] == 0
+    assert q.stato_lotto(bid)["request_counts"]["expired"] == 2
+
+
+def test_segnato_dalla_guardia_senza_ripiego_entro_la_scadenza_si_serve_in_locale(banco):
+    s, q, orologio, servi, _ = banco
+    bid = lotto(q, expires_in_s=ORA, fallback="none")
+    _, items = q.prendi_lease(1, 600, ora=T0)
+    q.segna_locale([items[0]["item_id"]], ora=T0)
+    orologio.t = T0 + ORA - 1
+    assert giro(s)["locali"] == 1 and [v for _, v in servi.chiamate] == ["local"]
+    assert q.stato_lotto(bid)["request_counts"]["succeeded"] == 1

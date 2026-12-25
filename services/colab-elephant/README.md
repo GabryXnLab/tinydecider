@@ -10,9 +10,12 @@ si fa a job (apri, elabora il lotto, scarica gli esiti, chiudi). Stato della ris
   `MyDrive/colab-elephant/` se l'host l'ha montata. Scrive `PRONTO` o `ERRORE` in `/content/elephant/`; un guardiano
   rilascia la VM dopo `MAX_MIN + 15` minuti (`runtime.unassign()`, provato in `dl-05`).
 - `svuota.py`: svuota `lotto-N.jsonl` in `esiti-N.jsonl` (4 richieste concorrenti, `error` per elemento, `FATTO-N` alla fine) o, con `--canarino`, confronta `canarino.jsonl` con le risposte attese e scrive `CANARINO` (`{"giusti", "totale"}`). Prova locale: `tests/test_svuota.py`.
+  Un guasto del server della VM (connessione caduta, o nessun elemento riuscito senza che sia un `HTTP 4xx`) non diventa `errored`: `finestra.py` non consegna quegli elementi, che tornano in coda e al loro `fallback`, ed esce con 14.
 - `finestra.py` (gira sull'host, non nella VM): la finestra della coda batch (handoff `decisioni-a-livelli`, ARCHITETTURA §6),
   passi 0-7 e codici d'uscita nel docstring; CLI da `COLAB_BIN`. `canarino.jsonl`: 12 casi di `eval/decisions.json` che
   Elephant ha deciso giusti in `dl-05`. Prova con la CLI finta: `tests/test_finestra.py`.
+  Una finestra alla volta (blocco su `colab-finestra.lock`, accanto a `colab-stato.json`; la seconda esce 22); finché
+  c'è, `stato.py` non ferma la sua sessione come orfana, neppure se è lanciata a mano con l'unità ferma.
 - `stato.py` (host): `whoami`/`usage`/`sessions` → `data/system-one/colab-stato.json` (atomico, ogni 15 minuti da `so-batch-stato.timer`); sessioni con l'unità `so-batch-finestra` ferma e senza permesso sono orfane: `stop --all` (o `stop -s` una per una se c'è un permesso valido) e `orphan_stopped_24h`. `--ferma-tutto` è l'`ExecStopPost` dell'unità. Mai un login: token non valido → `auth_ok: 0`, exit 0. Unità e timer in `deploy/`, installati (non abilitati) da `make batch-unit`. Prova: `tests/test_stato_colab.py`.
 - `permesso.py` (host): il permesso delle sessioni di altri lavori, sotto.
 - `prova.py`: richiesta di riferimento del README del GGUF e portata sui corpi di `stati.jsonl` (concorrenze `CONC`).
@@ -36,7 +39,8 @@ processo `pid` è vivo. Se systemd non risponde una voce con `unita` vale fino a
 illeggibile: la sessione è orfana come sempre. Con almeno un permesso valido non si usa `stop --all`; `finestra.py`, se
 una sessione permessa è aperta, esce 21 senza aprire né fermare niente.
 
-Ogni client aggiunge e toglie solo la sua voce, con sostituzione atomica sotto `flock` su `permesso.json.lock`:
+Ogni client aggiunge e toglie solo la sua voce, con sostituzione atomica sotto `flock` su `permesso.json.lock`
+(su Windows `msvcrt.locking` sul primo byte):
 
 ```bash
 P=services/colab-elephant/permesso.py

@@ -10,6 +10,8 @@ class Elephant:
     noul 0,9 (sì), choice la prima opzione, score la seconda classe. Con «LENTA» la prima richiesta di quello stato
     risponde dopo `lentezza` secondi, con «SEMPRE-LENTA» tutte (il timeout di un elemento visto in dl-34)."""
 
+    stato_errore = 500
+
     def __init__(self):
         self.richieste = []
         self.attive = 0
@@ -38,7 +40,7 @@ class Elephant:
                 if lenta:
                     return  # il client è già andato in timeout: niente risposta su un socket chiuso
                 if "ERRORE" in corpo["state"]:
-                    self.send_response(500)
+                    self.send_response(finto.stato_errore)
                     self.end_headers()
                     self.wfile.write(b"boom")
                     return

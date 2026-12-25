@@ -80,7 +80,7 @@ def load_livelli(path: Path = SOURCE) -> dict:
 
 
 def scrivi_atomico(percorso: Path, testo: str) -> None:
-    """Chi legge (system-one, a ogni richiesta) vede il file vecchio o quello nuovo, mai uno a metà."""
+    """Chi legge (system-one a ogni richiesta, llama-swap a ogni modifica) vede il file vecchio o quello nuovo, mai uno a metà."""
     tmp = percorso.with_name(percorso.name + ".tmp")
     tmp.write_text(testo)
     tmp.replace(percorso)

@@ -74,6 +74,8 @@ MIGRAZIONI = [
         canary_ok INTEGER
     );
     """,
+    # L'idempotenza vale per chiamante: `batch.key` passa dalla sola `key` alla coppia (`caller`, `key`).
+    "UPDATE batch SET key = json_array(caller, key) WHERE key IS NOT NULL",
 ]
 
 
@@ -130,14 +132,16 @@ class Coda:
                    ora: float | None = None) -> tuple[dict, bool]:
         """Crea un lotto da `requests` (`custom_id`, `state`, `questions`, già validati).
 
-        Restituisce `(stato_lotto, creato)`: con una `key` già usata entro `GIORNI_ESITI` giorni il lotto esistente e
-        `creato=False`. Solleva `CodaPiena` oltre il tetto.
+        Restituisce `(stato_lotto, creato)`: con una `key` già usata dallo stesso `caller` entro `GIORNI_ESITI` giorni il
+        lotto esistente e `creato=False`. Solleva `CodaPiena` oltre il tetto.
         """
         ora = time.time() if ora is None else ora
         if local_only:
             fallback = "local"
         with self._tx() as db:
             if key is not None:
+                # composta da SQLite come nella migrazione, così le due forme coincidono
+                key = db.execute("SELECT json_array(?, ?)", (caller, key)).fetchone()[0]
                 vecchio = db.execute("SELECT id, created_at FROM batch WHERE key = ?", (key,)).fetchone()
                 if vecchio and vecchio["created_at"] > ora - GIORNI_ESITI * 86400:
                     return self._stato(db, vecchio["id"]), False
@@ -219,10 +223,14 @@ class Coda:
             return self._prendi(db, "item.local_only = 0 AND item.expires_at > ?", (ora,), max_n, ttl_s, ora, "w_")
 
     def prendi_locale(self, ttl_s: float, ora: float | None = None) -> tuple[str, list[dict]]:
-        """Un elemento `local_only` in coda (il più urgente), per lo svuotamento locale."""
+        """Un elemento `local_only` in coda (il più urgente), per lo svuotamento locale.
+
+        Con `fallback: none` (segnato dalla guardia in un lotto così) solo entro la scadenza: dopo è di `scadi`.
+        """
         ora = time.time() if ora is None else ora
         with self._tx() as db:
-            return self._prendi(db, "item.local_only = 1", (), 1, ttl_s, ora, "l_")
+            return self._prendi(db, "item.local_only = 1 AND (batch.fallback != 'none' OR item.expires_at > ?)",
+                                (ora,), 1, ttl_s, ora, "l_")
 
     def prossimi_al_ripiego(self, ttl_s: float, ora: float | None = None, *, prossima_finestra: float | None = None,
                             max_n: int = 100) -> tuple[str, list[dict]]:

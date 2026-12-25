@@ -42,8 +42,15 @@ def test_invio_valido_e_idempotente(api):
     assert b["id"].startswith("sb_") and b["processing_status"] == "in_progress"
     assert b["request_counts"]["queued"] == 2
     assert b["next_window_at"].endswith("T04:00:00Z")
-    r2 = invia(api, lotto("a", "b", key="k1"))
+    r2 = invia(api, lotto("a", "b", key="k1", caller="t"))
     assert r2.status_code == 200 and r2.json()["id"] == b["id"]
+
+
+@pytest.mark.parametrize("altro", [{"caller": "u"}, {}], ids=["altro", "anonimo"])
+def test_stessa_key_di_un_altro_chiamante_e_un_altro_lotto(api, altro):
+    mio = invia(api, lotto("a", key="k1", caller="t")).json()
+    r = invia(api, lotto("b", key="k1", **altro))
+    assert r.status_code == 202 and r.json()["id"] != mio["id"]
 
 
 def test_scadenza_predefinita_dalla_politica(api):

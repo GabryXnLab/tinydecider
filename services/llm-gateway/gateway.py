@@ -30,6 +30,7 @@ from inoltro import Inoltro, Recuperabile
 log = logging.getLogger("llm-gateway")
 LOOPBACK = ("127.0.0.1", "::1")
 CORPO_MAX = 64 * 1024 * 1024   # immagini in base64 nelle richieste
+USCITE_URGENTE = ("gemini", "jev")   # dove può mandare lo stato l'urgente di System One (config/livelli.yaml)
 
 
 class ErroreGateway(Exception):
@@ -130,7 +131,12 @@ class Gateway:
             nome, voce = self.autentica(request)
         except ErroreGateway as e:
             return risposta_errore(formato, e)
-        esito = stato = errore = None
+        livello = request.headers.get("x-service-tier")
+        if (livello is not None and livello.strip().lower() == "urgent"
+                and not all(chiamanti.permesso(voce, p) for p in USCITE_URGENTE)):
+            log.info("chiamante %s: urgente non inoltrato, mancano i permessi %s", nome, "+".join(USCITE_URGENTE))
+            livello = None
+        esito = stato = errore = prenotata = None
         try:
             grezzo = await request.read()
             try:
@@ -144,10 +150,12 @@ class Gateway:
                 if not isinstance(alias, str) or not alias:
                     raise ErroreGateway("gateway_request", 400, "manca model")
             elementi = self.elementi(alias, formato, voce)
-            attesa = self.consumi.controlla(nome, voce)
+            stima = consumi.stima(self.cfg, elementi, len(grezzo), formati.max_uscita(formato, obj), t0)
+            attesa = self.consumi.controlla(nome, voce, stima=stima)
             if attesa is not None:
                 raise ErroreGateway("gateway_budget", 429, "budget o richieste al minuto del chiamante esauriti", attesa)
-            risposta, esito = await self.percorri(request, formato, elementi, grezzo, obj, metodo)
+            prenotata = stima
+            risposta, esito = await self.percorri(request, formato, elementi, grezzo, obj, metodo, livello)
             stato, errore = risposta.status, esito.errore
             if errore is None and stato < 400 and esito.usage is None:
                 errore = "usage_mancante"
@@ -162,19 +170,30 @@ class Gateway:
             stato, errore = 500, "gateway_internal"
             raise
         finally:
+            if prenotata is not None:   # nessun await fino a `scrivi`: nessuno vede il budget senza l'una né l'altro
+                self.consumi.libera(nome, prenotata)
             self.consumi.scrivi(nome, formato, alias if isinstance(alias, str) else None, t0,
                                 int((time.monotonic() - m0) * 1000), stato, errore, esito, esito.ripiego if esito else 0)
 
-    async def percorri(self, request, formato, elementi, grezzo, obj, metodo):
+    async def percorri(self, request, formato, elementi, grezzo, obj, metodo, livello=None):
         """Catena dell'alias (PROGETTO §Ripiego): su un esito recuperabile prima del primo byte si prova il prossimo elemento;
         su un problema di chiave la stessa richiesta riparte con la chiave successiva dello stesso provider."""
         ultimo = None
         for k, (provider, modello) in enumerate(elementi):
             for _ in range(len(self.chiavi[provider].chiavi) + 1):
                 try:
-                    return await self.inoltro.tenta(request, formato, provider, modello, grezzo, obj, metodo, ripiego=k)
+                    return await self.inoltro.tenta(request, formato, provider, modello, grezzo, obj, metodo, ripiego=k,
+                                                    livello=livello)
                 except Recuperabile as r:
                     ultimo = r
+                    if r.tipo == "chiave" and r.chiave is None and r.stato in (401, 402, 403):
+                        # Provider senza chiavi che chiede di autenticarsi: errore di configurazione, non un guasto.
+                        # Ripiegare manderebbe fuori, per sempre e in silenzio, ciò che doveva restare qui.
+                        log.error("provider %s senza chiavi risponde %d: aggiungere la sorgente in gateway.yaml",
+                                  provider, r.stato)
+                        e = ErroreGateway("gateway_upstream", 502, "il provider rifiuta l'autenticazione del gateway")
+                        e.esito = r.esito
+                        raise e
                     if r.tipo != "chiave" or r.chiave is None:   # chiave None: provider senza chiavi o tutte in pausa
                         break
         e = self.da_recuperabile(ultimo)

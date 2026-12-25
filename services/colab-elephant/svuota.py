@@ -89,6 +89,14 @@ def giusta(risposta: dict, atteso) -> bool:
     return int(max(probs, key=probs.get)) == atteso
 
 
+def segna(nome: str, conti: dict) -> None:
+    """Il file compare intero: `finestra.py` lo scarica appena lo vede."""
+    tmp = f"{BASE}/{nome}.parz"
+    with open(tmp, "w") as f:
+        json.dump(conti, f)
+    os.rename(tmp, f"{BASE}/{nome}")
+
+
 def lotto(n: str) -> int:
     righe = leggi(f"{BASE}/lotto-{n}.jsonl")
     fatti = esiti(righe)
@@ -96,10 +104,7 @@ def lotto(n: str) -> int:
     with open(f"{BASE}/esiti-{n}.jsonl", "w", encoding="utf-8") as out:
         out.writelines(json.dumps(e, ensure_ascii=False) + "\n" for e in fatti)
     conti = {"elementi": len(righe), "errori": errori}
-    tmp = f"{BASE}/FATTO-{n}.parz"
-    with open(tmp, "w") as f:
-        json.dump(conti, f)
-    os.rename(tmp, f"{BASE}/FATTO-{n}")
+    segna(f"FATTO-{n}", conti)
     print(f"lotto {n}: {conti}", flush=True)
     return 0
 
@@ -113,8 +118,7 @@ def canarino() -> int:
         except (KeyError, TypeError, ValueError):
             pass  # errore o risposta malformata: caso sbagliato
     conti = {"giusti": giusti, "totale": len(righe)}
-    with open(f"{BASE}/CANARINO", "w") as f:
-        json.dump(conti, f)
+    segna("CANARINO", conti)
     print(f"canarino: {conti}", flush=True)
     return 0
 

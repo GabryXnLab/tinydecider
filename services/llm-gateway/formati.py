@@ -71,6 +71,21 @@ def _n(d, *chiavi):
     return d if isinstance(d, (int, float)) else 0
 
 
+USCITA_PRESUNTA = 4096   # il chiamante non ha posto un tetto: serve comunque una cifra da prenotare sul budget
+USCITA_MAX = 1_000_000
+
+
+def max_uscita(formato, obj):
+    """Token di uscita da presumere prima della risposta: il tetto chiesto dal chiamante, se c'è."""
+    if formato == "systemone":
+        return 0
+    if formato == "gemini":
+        v = _n(obj, "generationConfig", "maxOutputTokens")
+    else:
+        v = _n(obj, "max_completion_tokens") or _n(obj, "max_tokens")
+    return int(min(v, USCITA_MAX)) if v > 0 else USCITA_PRESUNTA
+
+
 def usage_openai(u):
     cache = _n(u, "prompt_cache_hit_tokens") or _n(u, "prompt_tokens_details", "cached_tokens")
     return (_n(u, "prompt_tokens") - cache, cache, _n(u, "completion_tokens"))

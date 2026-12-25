@@ -60,22 +60,25 @@ class Inoltro:
         if self.sessione:
             await self.sessione.close()
 
-    async def tenta(self, request, formato, provider, modello, grezzo, obj, metodo=None, ripiego=0):
+    async def tenta(self, request, formato, provider, modello, grezzo, obj, metodo=None, ripiego=0, livello=None):
         """Una richiesta a provider/modello. Restituisce (risposta già pronta o già inviata, Esito); solleva Recuperabile
         (con l'Esito del tentativo in .esito)."""
         esito = Esito(provider, modello, ripiego=ripiego)
         try:
-            return await self._tenta(esito, request, formato, provider, modello, grezzo, obj, metodo, ripiego)
+            return await self._tenta(esito, request, formato, provider, modello, grezzo, obj, metodo, ripiego, livello)
         except Recuperabile as r:
             r.esito = esito
             raise
 
-    async def _tenta(self, esito, request, formato, provider, modello, grezzo, obj, metodo, ripiego):
+    async def _tenta(self, esito, request, formato, provider, modello, grezzo, obj, metodo, ripiego, livello):
         p = self.cfg["provider"][provider]
         t = p["timeout"]
         corpo, togli = formati.corpo_provider(formato, grezzo, obj, modello)
         esito.stream = bool(obj.get("stream") is True) if isinstance(obj, dict) else False
         h = {k: request.headers[k] for k in DA_INOLTRARE if k in request.headers}
+        # Solo a System One (provider `locale`): è lui a decidere se uscire. Permessi già controllati dal gateway.
+        if formato == "systemone" and p["permesso"] == "locale" and livello is not None:
+            h["x-service-tier"] = livello
         pool = self.chiavi[provider]
         if not pool.senza_chiavi:
             scelta = pool.scegli()

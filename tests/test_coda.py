@@ -54,6 +54,24 @@ def test_idempotenza_per_key(q):
     assert q.stato_lotto(s["id"]) is not None
 
 
+def test_key_salvata_prima_della_chiave_per_chiamante(tmp_path):
+    percorso = str(tmp_path / "vecchia.sqlite")
+    db = sqlite3.connect(percorso)
+    db.executescript(c.MIGRAZIONI[0] + "PRAGMA user_version=1;")
+    db.executemany("INSERT INTO batch (id, key, caller, created_at, expires_at, fallback, local_only)"
+                   " VALUES (?, ?, ?, ?, ?, 'local', 0)",
+                   [("sb_con", 'k "è"', "t", T0, T0 + ORA), ("sb_senza", "k2", None, T0, T0 + ORA)])
+    db.commit()
+    db.close()
+    q = c.Coda(percorso)
+    try:
+        for bid, key, caller in (("sb_con", 'k "è"', "t"), ("sb_senza", "k2", None)):
+            stato, creato = q.crea_lotto(richieste(1), expires_in_s=ORA, key=key, caller=caller, ora=T0 + 1)
+            assert not creato and stato["id"] == bid
+    finally:
+        q.chiudi()
+
+
 def test_tetto_della_coda(q, monkeypatch):
     monkeypatch.setattr(c, "TETTO_CODA", 5)
     lotto(q, 4)

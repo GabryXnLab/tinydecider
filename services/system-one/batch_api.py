@@ -122,7 +122,7 @@ def _oggetto(testo: bytes) -> dict:
 
 
 async def _corpo(request: Request) -> dict:
-    return _oggetto(await request.body())
+    return _oggetto(await so._leggi_corpo(request))
 
 
 def _non_autorizzato(request: Request) -> JSONResponse | None:
@@ -288,7 +288,7 @@ async def invia(request: Request) -> JSONResponse:
         return errore
     try:
         # Un invio da 5000 elementi è ~15 MB: lettura del JSON e convalida in un thread (REVISIONE-F2 R1).
-        testo = await request.body()
+        testo = await so._leggi_corpo(request)
         richieste, opzioni = await asyncio.to_thread(lambda: _valida_lotto(_oggetto(testo)))
     except so.BadRequest as exc:
         return so._error(400, str(exc))

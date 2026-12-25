@@ -113,22 +113,32 @@ def _numero(x: Any) -> float:
     return x
 
 
+def _probabilita(x: Any) -> float:
+    if not 0 <= _numero(x) <= 1:
+        raise ValueError("probabilità fuori da 0-1")
+    return x
+
+
 def _risposta(spec: tuple, a: dict) -> dict:
     """Risposta di un fornitore ricostruita nel nostro formato: solo campi noti, numeri finiti, etichette nostre."""
     qtype, _, options = spec
     if qtype == "noul":
-        return {"type": "noul", "noul": _numero(a["noul"])}
+        return {"type": "noul", "noul": _probabilita(a["noul"])}
     etichette = [label for label, _ in options]
-    probs = {str(k): _numero(v) for k, v in a["probabilities"].items()}
+    probs = {str(k): _probabilita(v) for k, v in a["probabilities"].items()}
+    if not probs:
+        raise ValueError("distribuzione vuota")
     if qtype == "choice":
-        if a["choice"] not in etichette or not set(probs) <= set(etichette):
+        if a["choice"] not in probs or not set(probs) <= set(etichette):
             raise ValueError("scelta fuori dalle opzioni")
-        return {"type": "choice", "choice": a["choice"], "confidence": _numero(a["confidence"]), "probabilities": probs}
+        return {"type": "choice", "choice": a["choice"], "confidence": _probabilita(a["confidence"]), "probabilities": probs}
     legend = {str(k): a["legend"][k] for k in sorted(a["legend"], key=int)}
     if not set(probs) <= {str(i) for i in range(len(options))} or not set(legend.values()) <= set(etichette):
         raise ValueError("livello fuori dalle opzioni")
+    if not 0 <= _numero(a["score"]) <= len(options) - 1:
+        raise ValueError("punteggio fuori scala")
     return {
-        "type": "score", "score": _numero(a["score"]), "confidence": _numero(a["confidence"]), "legend": legend,
+        "type": "score", "score": a["score"], "confidence": _probabilita(a["confidence"]), "legend": legend,
         "probabilities": {k: probs[k] for k in sorted(probs, key=int)},
     }
 

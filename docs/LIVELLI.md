@@ -23,7 +23,7 @@ locale; non risponde mai con un errore che la normale non darebbe. `usage.servic
 | Tecnici propri | log di CI senza segreti, descrizioni di compiti, metriche, esiti di test | sì | sì | sì |
 | Infrastruttura | configurazioni, contenuto della wiki | sì | solo se serve | solo se serve |
 
-Una guardia ferma al confine i segreti riconoscibili (chiavi, token, `Bearer …`, coppie `password=`), ma non i dati
+Una guardia ferma al confine i testi oltre 512 KiB (troppo lunghi da esaminare) e i segreti riconoscibili (chiavi, token, `Bearer …`, `Authorization: Basic …`, cookie di sessione o con valore opaco, coppie `password=` e `pwd=`), ma non i dati
 personali: quelli li esclude il chiamante, con `--solo-locale` / `"local_only": true` nel batch o restando sul normale.
 
 **Chi resta sul normale.** ci-bot, Iris e TelegramIngest non passano né dall'urgente né dal batch: i loro stati

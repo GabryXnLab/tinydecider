@@ -94,15 +94,16 @@ def test_token_hugging_face_fuori_da_argomenti_ed_errore(tmp_path, monkeypatch, 
     assert token in (tmp_path / "intestazioni").read_text()
 
 
-def test_render_interrotto_lascia_il_catalogo_precedente(tmp_path, monkeypatch):
+@pytest.mark.parametrize("nome", ["llama-swap.yaml", "models.json"])
+def test_render_interrotto_lascia_il_catalogo_precedente(tmp_path, monkeypatch, nome):
     monkeypatch.setattr(models, "OUT_DIR", tmp_path)
     catalogo = models.load_catalog()
     models.render(catalogo)
-    prima = (tmp_path / "models.json").read_text()
+    prima = (tmp_path / nome).read_text()
     scrivi = Path.write_text
 
     def disco_pieno(percorso, testo, *a, **kw):
-        if percorso.name.startswith("models.json"):
+        if percorso.name.startswith(nome):
             scrivi(percorso, testo[:20])
             raise OSError(28, "No space left on device")
         return scrivi(percorso, testo, *a, **kw)
@@ -110,7 +111,7 @@ def test_render_interrotto_lascia_il_catalogo_precedente(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "write_text", disco_pieno)
     with pytest.raises(OSError):
         models.render(catalogo)
-    assert json.loads((tmp_path / "models.json").read_text()) == json.loads(prima)
+    assert (tmp_path / nome).read_text() == prima
 
 
 def test_guardia_pubblico_non_passa_se_non_puo_leggere_i_file(tmp_path):

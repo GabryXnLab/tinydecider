@@ -35,6 +35,7 @@ REQUEST_TIMEOUT = float(os.getenv("HTTP_TIMEOUT", "600"))
 MAX_PARALLEL = int(os.getenv("Q_CONCURRENCY", "8"))
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 MAX_OPTIONS = len(LETTERS)
+CORPO_MAX = 64 * 1024 * 1024   # come il gateway: immagini in base64; un lotto pieno sta di solito sui 15 MB
 
 log = logging.getLogger("uvicorn.error")
 app = FastAPI(title="System One Gateway", version="1.2")
@@ -50,6 +51,21 @@ class BadRequest(ValueError):
 
 class UpstreamError(Exception):
     """Il backend di inferenza ha risposto con un errore (-> 502)."""
+
+
+class CorpoTroppoGrande(Exception):
+    """Corpo della richiesta oltre `CORPO_MAX` (-> 413)."""
+
+
+async def _leggi_corpo(request: Request) -> bytes:
+    """Come `request.body()`, ma smette di leggere al tetto: con il corpo a pezzi non c'è un `Content-Length` da guardare."""
+    pezzi, n = [], 0
+    async for pezzo in request.stream():
+        n += len(pezzo)
+        if n > CORPO_MAX:
+            raise CorpoTroppoGrande
+        pezzi.append(pezzo)
+    return b"".join(pezzi)
 
 
 def _json_stretto(testo: bytes) -> Any:
@@ -320,7 +336,10 @@ async def _native(cfg: dict, state: Any, specs: dict, usage: dict) -> dict[str, 
 async def _answer(model: str, cfg: dict, state: Any, qid: str, spec: tuple, usage: dict) -> tuple[str, dict]:
     qtype, instructions, options = spec
     prompt = _render_prompt(cfg["prompt_template"], state, instructions, options)
-    dist = _normalize(await _score(model, prompt, cfg, usage), len(options), cfg["decision_temperature"])
+    probs = await _score(model, prompt, cfg, usage)
+    if sum(probs.get(letter, 0.0) for letter in LETTERS[:len(options)]) <= 0.0:
+        log.warning("%s: nessuna lettera delle opzioni nei logprob, distribuzione uniforme", model)
+    dist = _normalize(probs, len(options), cfg["decision_temperature"])
     return qid, _format(qtype, options, dist)
 
 
@@ -351,6 +370,11 @@ def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status)
 
 
+@app.exception_handler(CorpoTroppoGrande)
+async def _corpo_troppo_grande(_request: Request, _exc: CorpoTroppoGrande) -> JSONResponse:
+    return _error(413, f"body oltre {CORPO_MAX} byte")
+
+
 @app.get("/health")
 async def health() -> dict:
     # Sempre 200: senza motore nativo il gateway risponde lo stesso (fallback su llama-swap, ~4x più lento),
@@ -371,7 +395,10 @@ async def models() -> JSONResponse:
         r = await _http().get(f"{LLAMA_SWAP_URL}/v1/models", timeout=30)
     except httpx.HTTPError as exc:
         return _error(502, f"backend non raggiungibile: {exc!r}")
-    return JSONResponse(r.json(), status_code=r.status_code)
+    try:
+        return JSONResponse(r.json(), status_code=r.status_code)
+    except ValueError:  # non JSON, o JSON con numeri non finiti che JSONResponse non sa riscrivere
+        return _error(502, f"backend /v1/models: risposta non JSON (HTTP {r.status_code})")
 
 
 @app.post("/v1/systemone")
@@ -387,7 +414,7 @@ async def system_one(request: Request) -> JSONResponse:
 
     started = time.perf_counter()
     try:
-        body = _json_stretto(await request.body())
+        body = _json_stretto(await _leggi_corpo(request))
     except BadRequest as exc:
         return _error(400, str(exc))
     if not isinstance(body, dict):
