@@ -91,7 +91,7 @@ Passi e misure: `services/colab-elephant/README.md`.
   raggiungibile; 10 token Colab non valido; 11 GPU non disponibile; 12 CU sotto `colab.cu_min`; 13 avvio o canarino
   falliti; 14 ciclo interrotto (gli esiti consegnati restano, i lease tornano in coda); 20 spegnimento non confermato;
   21 VM di un altro lavoro aperta con permesso valido (nessuna VM, nessuno stop: README del servizio, «Permesso delle
-  sessioni»).
+  sessioni»); 22 un'altra finestra (o lo spegnimento di `stato.py`) in corso: non fa niente.
   Gli elementi non consegnati passano dal ripiego locale prima della scadenza.
 - **Ponte dei timer**: finché l'automazione di Iris non è provata (`dl-40`), `so-batch-finestra.timer` (ogni giorno
   all'orario della finestra) e `so-batch-stato.timer` (ogni 15 minuti, spegne le sessioni orfane, non quelle con permesso) sono abilitati con

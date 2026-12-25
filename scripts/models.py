@@ -87,7 +87,8 @@ def render(catalog: dict) -> None:
         keep_trailing_newline=True,
     )
     text = env.get_template("llama-swap.yaml.j2").render(**catalog)
-    (OUT_DIR / "llama-swap.yaml").write_text(text)
+    # `-watch-config` interroga mtime e dimensione del percorso (non inotify): vede il file sostituito con rename.
+    scrivi_atomico(OUT_DIR / "llama-swap.yaml", text)
     scrivi_atomico(OUT_DIR / "models.json", json.dumps(catalog, indent=2) + "\n")
     print(f"[render] {OUT_DIR/'llama-swap.yaml'} ({len(catalog['models'])} modelli)")
 

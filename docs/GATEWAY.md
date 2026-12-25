@@ -18,11 +18,21 @@ finito il budget. Progetto e motivi: `pronoia/docs/p6/PROGETTO.md` (D11 in `pron
 parlano il formato della richiesta; nessuna conversione fra formati). La risposta porta `x-llm-provider`, `x-llm-model`,
 `x-llm-ripiego` (0/1). `GET /health` e `GET /v1/models` (alias visibili al chiamante).
 
+Un provider con `chiavi: []` che risponde `401`, `402` o `403` non fa ripiegare: è la configurazione a essere sbagliata,
+e il chiamante riceve `502 gateway_upstream`. Vale per System One quando `SYSTEM_ONE_API_KEY` è attiva: al provider
+`systemone` va data la sorgente della chiave.
+
+`X-Service-Tier` (`docs/LIVELLI.md`) passa solo nel formato System One e solo ai provider con `permesso: locale`.
+`urgent` passa se il chiamante ha **entrambi** i permessi `gemini` e `jev`, cioè dove System One può mandare lo stato;
+altrimenti la richiesta è servita normale (`usage.service_tier` lo dice). Le chiamate cloud fatte da System One per
+l'urgente non entrano in `consumi.jsonl` né nel budget del gateway.
+
 ## Comandi (`bin/llm-ctl`)
 
 - `su` / `giu`: installa e avvia / ferma `llm-gateway.service` (`systemd --user`, `deploy/llm-gateway.service`; la copia in `~/.config/systemd/user/` solo se diversa). `stato`, `url`, `misura` (RSS e uptime), `ricarica` (SIGHUP).
 - **Aggiungere un chiamante**: `llm-ctl chiamante aggiungi <nome> --permessi locale,deepseek [--budget-giorno USD] [--budget-mese USD] [--rpm N]`. La chiave `llmg-…` si stampa **una volta sola**; il file `~/.config/llm-gateway/chiamanti.json` (0600, fuori dal repo) ne tiene lo SHA-256. Permessi: `locale`, `deepseek`, `gemini`, `jev` (predefinito `locale`). `chiamante elenca [--json] [--tutti]` (di norma solo gli attivi), `chiamante revoca <nome>`.
 - **Consumi**: `llm-ctl consumi [--chiamante X] [--dal AAAA-MM-GG] [--json]` (registro `~/.local/state/llm-gateway/consumi.jsonl`: token, costo stimato, ripiego, errore; mai testi né chiavi). I prezzi sono una stima di `config/gateway.yaml` (il saldo vero: `ds saldo`, console Gemini).
+- **Budget e richieste insieme**: finché una richiesta è in volo, il suo costo presunto (4 byte del corpo = 1 token in ingresso; uscita pari al tetto chiesto, altrimenti 4096; elemento più caro della catena) è prenotato. Se speso + prenotato raggiunge il budget, le altre ricevono `429` con `retry-after: 5`. È una stima: il budget si può ancora superare di quanto la sbaglia.
 - **Chiavi dei provider**: `llm-ctl chiavi stato` (quante, quante in pausa). Ruotano da sole; una 429 mette la chiave in pausa.
 
 ## Aggiungere un provider, un modello, una chiave

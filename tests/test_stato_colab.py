@@ -350,3 +350,85 @@ def test_concedi_e_togli_solo_la_propria_voce(banco):
     assert cli("concedi", "--sessione", "?", "--minuti", "1", "--pid", "2").returncode == 1
     assert cli("concedi", "--sessione", "c", "--minuti", "1").returncode == 2
     assert not list(banco.permesso.parent.glob("permesso.json.??*[!k]")), "file temporaneo rimasto"
+
+
+# --- caccia alla finestra: blocco fra processi e Windows
+
+
+def permesso_mod():
+    sys.path.insert(0, str(PERMESSO.parent))
+    import permesso
+    return permesso
+
+
+def test_blocco_esclusivo_fra_due_aperture(tmp_path):
+    permesso = permesso_mod()
+    with permesso.blocco(tmp_path / "x.lock", 0) as primo:
+        with permesso.blocco(tmp_path / "x.lock", 0.1) as secondo:
+            assert primo and not secondo
+    with permesso.blocco(tmp_path / "x.lock", 0) as dopo:
+        assert dopo
+
+
+@pytest.mark.parametrize("handle,codice,errore,vivo", [(7, 259, 0, True), (7, 0, 0, False), (0, 0, 5, True),
+                                                       (0, 0, 87, False)])
+def test_windows_il_pid_si_sonda_senza_os_kill(monkeypatch, handle, codice, errore, vivo):
+    """Su Windows `os.kill(pid, 0)` manda `CTRL_C_EVENT` al gruppo del processo invece di sondarlo."""
+    import ctypes
+    permesso = permesso_mod()
+
+    class Kernel:
+        def OpenProcess(self, *a):
+            return handle
+
+        def GetExitCodeProcess(self, h, p):
+            p._obj.value = codice
+            return 1
+
+        def CloseHandle(self, h):
+            return 1
+
+        def GetLastError(self):
+            return errore
+
+    monkeypatch.setattr(permesso, "WINDOWS", True)
+    monkeypatch.setattr(ctypes, "windll", type("W", (), {"kernel32": Kernel()})(), raising=False)
+    monkeypatch.setattr(permesso.os, "kill", lambda *a: pytest.fail("os.kill su Windows"))
+    assert permesso._processo_vivo(4242) is vivo
+
+
+def test_windows_blocco_con_msvcrt(monkeypatch, tmp_path):
+    permesso = permesso_mod()
+    chiamate = []
+    finto = type("M", (), {"LK_NBLCK": 2, "LK_UNLCK": 0,
+                           "locking": staticmethod(lambda fd, modo, n: chiamate.append((modo, n)))})
+    monkeypatch.setattr(permesso, "WINDOWS", True)
+    monkeypatch.setitem(sys.modules, "msvcrt", finto)
+    with permesso.blocco(tmp_path / "x.lock", 0) as preso:
+        assert preso
+    assert chiamate == [(2, 1), (0, 1)]
+
+
+@pytest.mark.parametrize("contenuto", ["", '{"orphan_stops": [1,', "[1, 2]", "\x00\x00"])
+@pytest.mark.parametrize("args", [(), ("--ferma-tutto",)])
+def test_stato_precedente_troncato_si_riscrive(banco, contenuto, args):
+    banco.json.parent.mkdir(parents=True, exist_ok=True)
+    banco.json.write_text(contenuto)
+    r = banco.gira(*args)
+    assert r.returncode == 0, r.stderr
+    assert banco.stato()["auth_ok"] == 1 and banco.stato()["orphan_stops"] == []
+
+
+@pytest.mark.parametrize("permessa", [False, True])
+def test_ferma_tutto_senza_login_non_spegne_il_guardiano(banco, permessa):
+    """Col token scaduto la CLI 0.8.1 fallisce `sessions` e `stop --all` prima di toccare il kernel; uno `stop -s` per
+    nome invece spegnerebbe il kernel (e il guardiano) e poi fallirebbe: non deve partire, neppure con un permesso."""
+    banco.apri("so-batch")
+    guardiano = banco.cartella / "vm" / "so-batch" / "kernel" / "GUARDIANO"
+    guardiano.parent.mkdir(parents=True)
+    guardiano.write_text("75\n")
+    if permessa:
+        banco.apri("lavoro")
+        permetti(banco, voce("lavoro", pid=os.getpid()))
+    assert banco.gira("--ferma-tutto", FINTO_COLAB_GUASTO="token").returncode == 0
+    assert guardiano.exists() and not [c for c in banco.chiamate() if c.startswith("stop -s")]

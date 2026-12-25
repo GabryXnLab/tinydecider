@@ -181,3 +181,20 @@ def test_risposta_non_valida_errore(adattatore, cfg, fixture, guasto):
     risposta = httpx.Response(200, content=json.dumps(corpo).encode(), headers={"content-type": "application/json"})
     with pytest.raises(f.Errore):
         esegui(adattatore(client(lambda r: risposta), cfg, "m", STATE, SPECS, 1.0))
+
+
+@pytest.mark.parametrize("qid,campo,valore", [
+    ("refund", "noul", 87),
+    ("refund", "noul", -0.2),
+    ("team", "confidence", 99.0),
+    ("team", "probabilities", {}),
+    ("team", "probabilities", {"billing": 99.0}),
+    ("urgency", "probabilities", {}),
+    ("urgency", "score", 7.0),
+])
+def test_risposta_fuori_scala_errore(qid, campo, valore):
+    # Un valore in percentuale o una distribuzione vuota passerebbero per buoni invece di far ripiegare.
+    corpo = json.loads((FIXTURE / "jev-riferimento.json").read_text())
+    corpo["answers"][qid][campo] = valore
+    with pytest.raises(f.Errore):
+        esegui(f.jev(client(lambda r: httpx.Response(200, json=corpo)), CFG_JEV, "jev-latest", STATE, SPECS, 1.0))

@@ -170,3 +170,20 @@ def test_secondo_timeout_ferma_i_nuovi_tentativi(base, server, monkeypatch):
     assert "response" in per_id["i2"]
     assert [r["state"] for r in server.richieste].count("SEMPRE-LENTA a") == 2
     assert [r["state"] for r in server.richieste].count("SEMPRE-LENTA b") == 1
+
+
+# --- caccia alla finestra
+
+
+def test_canarino_compare_solo_intero(base, server, monkeypatch):
+    """Morte (o lettura della finestra) a metà scrittura: `CANARINO` non deve esistere a metà."""
+    scrivi(base / "canarino.jsonl", [{**elemento(0), "expected": {"refund": True}}])
+
+    def a_meta(obj, f, **kw):
+        f.write('{"giu')
+        raise OSError("disco pieno")
+
+    monkeypatch.setattr(svuota.json, "dump", a_meta)
+    with pytest.raises(OSError):
+        svuota.canarino()
+    assert not (base / "CANARINO").exists()

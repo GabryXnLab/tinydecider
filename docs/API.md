@@ -89,6 +89,7 @@ aggiunte e i client devono ignorare i campi che non conoscono.
 |---|---|
 | `400` | `X-Service-Tier` con valore non ammesso, body JSON non valido (anche `NaN`, infiniti, surrogati spaiati o annidamento smisurato), `model` non stringa, `state`/`questions` mancanti, domanda malformata (tipo non supportato, criteri mancanti o del tipo sbagliato, >26 opzioni), modello sconosciuto, stato oltre il contesto del motore (8192 token) |
 | `401` | API key errata |
+| `413` | corpo della richiesta oltre 64 MiB |
 | `502` | backend di inferenza irraggiungibile o in errore |
 | `504` | timeout del backend (`HTTP_TIMEOUT`, default 600 s) |
 
@@ -121,7 +122,7 @@ non risponde mai con un errore che la normale non darebbe.
 **Dati.** Senza l'intestazione nessuno stato esce dalla macchina. L'urgente invia lo stato a fornitori cloud:
 è solo per dati tecnici propri, senza segreti. Una guardia sui segreti riconoscibili (nello stato e nelle
 domande) serve la richiesta in locale (`downgrade: segreto`) invece di farla uscire. Le risposte dei fornitori si
-ricostruiscono nel formato di sopra (solo le domande chieste, numeri finiti); una risposta malformata vale `errore`.
+ricostruiscono nel formato di sopra (solo le domande chieste, numeri finiti, probabilità fra 0 e 1, punteggio nella scala); una risposta malformata vale `errore`.
 
 ### Batch (`/v1/systemone/batch`)
 
@@ -131,7 +132,7 @@ dalla finestra Colab o, alla scadenza, dal ripiego scelto. Stessa autenticazione
 
 | Metodo | Path | Descrizione |
 |---|---|---|
-| POST | `/v1/systemone/batch` | crea un lotto: `202` nuovo, `200` se la stessa `key` esiste già |
+| POST | `/v1/systemone/batch` | crea un lotto: `202` nuovo, `200` se la stessa `key` dello stesso `caller` esiste già |
 | GET | `/v1/systemone/batch` | riassunto della coda per le persone (solo numeri: `coda`, `finestra`, `colab`) |
 | GET | `/v1/systemone/batch/{id}` | stato del lotto |
 | GET | `/v1/systemone/batch/{id}/results` | esiti in JSONL (`application/x-ndjson`), anche parziali |
@@ -147,8 +148,8 @@ Gli endpoint `/v1/systemone/batch/_lease`, `_results` e `_window` sono riservati
 | `expires_in_s` | 3600-604800, predefinito 129600 (36 h) |
 | `fallback` | `local` (predefinito: il decider locale), `cloud` (catena dell'urgente, poi locale: solo per dati che possono uscire), `none` (a scadenza l'elemento è `expired`) |
 | `local_only` | `true`: gli elementi non vanno mai su Colab né in cloud, li svuota il locale a motore libero |
-| `caller` | etichetta per i conteggi |
-| `key` | idempotenza: la stessa `key` entro 7 giorni restituisce il lotto esistente (`200`) |
+| `caller` | etichetta per i conteggi; separa anche le `key` di chiamanti diversi |
+| `key` | idempotenza: la stessa `key` con lo stesso `caller` (o senza) entro 7 giorni restituisce il lotto esistente (`200`); `caller` è dichiarato dal client, non autenticato |
 
 **Stato** (risposta di `POST` e `GET {id}`)
 
@@ -177,6 +178,7 @@ l'elemento ha un esito.
 |---|---|
 | `400` | body non valido, `requests` fuori misura, `custom_id` malformato o duplicato, domanda malformata, `expires_in_s`/`fallback`/`local_only` non ammessi |
 | `401` | API key errata |
+| `413` | corpo della richiesta oltre 64 MiB |
 | `404` | lotto sconosciuto (stato, esiti, annulla) |
 | `429` | coda piena (50 000 elementi in coda): riprovare più tardi |
 

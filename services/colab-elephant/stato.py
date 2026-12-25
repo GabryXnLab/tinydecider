@@ -7,6 +7,8 @@ Senza argomenti (ogni 15 minuti, da `so-batch-stato.timer`): `whoami` (token val
 endpoint delle assegnazioni note solo al server se c'è `segno_vm()`, e `orphan_stopped_24h` (finestra mobile di 24 ore).
 Le sessioni con un permesso valido (`~/.local/state/colab/permesso.json`, `permesso.py`) non sono orfane e non si fermano: finché ce n'è uno, al posto di
 `stop --all` uno `stop -s` per ciascuna delle altre.
+Mentre una finestra tiene il suo blocco (`finestra.lucchetto`, anche lanciata a mano, senza unità) non si ferma niente,
+salvo oltre `VITA_MAX_S`; lo spegnimento tiene a sua volta il blocco, così nessuna finestra parte a metà.
 `--ferma-tutto` (ExecStopPost dell'unità): lo stesso spegnimento, verifica con `sessions`, aggiorna il file; exit 20 solo se
 una sessione resta aperta.
 
@@ -29,7 +31,7 @@ import time
 from pathlib import Path
 
 import permesso
-from finestra import Colab, segno_vm
+from finestra import Colab, lucchetto, segno_vm
 
 QUI = Path(__file__).resolve().parent
 RADICE = QUI.parent.parent
@@ -131,32 +133,44 @@ def main(argv: list[str]) -> int:
     esito = 0
 
     if "--ferma-tutto" in argv:
-        colab.ferma_tutto(segno_vm().exists())
-        campi = misura(colab)
-        resto = estranee(colab, campi)
-        if resto == 0:
-            segno_vm().unlink(missing_ok=True)  # la finestra è finita: niente più di suo da cercare
-        if resto and campi["auth_ok"]:
-            log.warning("ferma-tutto: sessioni ancora aperte")
-            esito = STOP
+        # Nell'ExecStopPost il processo dell'unità è già uscito: un blocco preso è di un'altra finestra, a mano.
+        with permesso.blocco(lucchetto(), 0) as libero:
+            if libero:
+                colab.ferma_tutto(segno_vm().exists())
+            else:
+                log.warning("ferma-tutto: un'altra finestra è in corso, non si ferma niente")
+            campi = misura(colab)
+            resto = estranee(colab, campi)
+            if libero and resto == 0:
+                segno_vm().unlink(missing_ok=True)  # la finestra è finita: niente più di suo da cercare
+            if libero and resto and campi["auth_ok"]:
+                log.warning("ferma-tutto: sessioni ancora aperte")
+                esito = STOP
     else:
         campi = misura(colab)
         resto = estranee(colab, campi)
         if not campi["auth_ok"]:
             log.warning("whoami non valido: auth_ok 0, serve il login del proprietario")
-        elif resto and ((attiva := unita_attiva()) is False or ora - dati.get("open_since", ora) > VITA_MAX_S):
-            log.warning("%d sessioni orfane (unità %s): si fermano", resto,
-                        "ferma" if attiva is False else "aperta da oltre 3 ore")
-            n = colab.ferma_tutto(segno_vm().exists())
-            if n is not None:
-                if n == 0:
-                    fermate.append(ora)
-                    if attiva is False:
-                        segno_vm().unlink(missing_ok=True)
-                campi["sessions_open"] = colab.totali
-                resto = n
-                if n != 0:
-                    log.warning("dopo lo stop le sessioni senza permesso sono ancora %d", n)
+        elif resto:
+            attiva = unita_attiva()
+            vecchia = ora - dati.get("open_since", ora) > VITA_MAX_S
+            if attiva is False or vecchia:
+                with permesso.blocco(lucchetto(), 0) as libero:
+                    if not libero and not vecchia:
+                        log.info("%d sessioni aperte da una finestra in corso: non si toccano", resto)
+                    else:
+                        log.warning("%d sessioni orfane (unità %s): si fermano", resto,
+                                    "ferma" if attiva is False else "aperta da oltre 3 ore")
+                        n = colab.ferma_tutto(segno_vm().exists())
+                        if n is not None:
+                            if n == 0:
+                                fermate.append(ora)
+                                if attiva is False:
+                                    segno_vm().unlink(missing_ok=True)
+                            campi["sessions_open"] = colab.totali
+                            resto = n
+                            if n != 0:
+                                log.warning("dopo lo stop le sessioni senza permesso sono ancora %d", n)
 
     # `open_since` misura solo le sessioni senza permesso: una permessa lunga non deve far sembrare vecchia la finestra.
     if resto:

@@ -135,3 +135,33 @@ def test_guardia_forme_comuni_di_segreto(testo, nome):
                                    "secret_key: ********"])
 def test_guardia_non_scambia_maschere_e_porte_per_segreti(testo):
     assert guardia.controlla(testo) is None
+
+
+def test_nessuna_lettera_nei_logprob_lascia_traccia_nel_log(client, monkeypatch, caplog):
+    """La risposta uniforme è scelta di formato, ma non deve restare muta: il modello non ha deciso niente."""
+    def handler(req: httpx.Request):
+        if req.url.path == "/score":
+            raise httpx.ConnectError("finto", request=req)
+        return httpx.Response(200, json={"choices": [{"logprobs": {"content": [
+            {"top_logprobs": [{"token": "Thinking", "logprob": -0.1}]}]}}]})
+
+    monkeypatch.setattr(so, "_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    r = client.post("/v1/systemone", json={"state": "STATO-SINTETICO", "questions": DOMANDE})
+    assert r.status_code == 200 and r.json()["answers"]["q"]["noul"] == 0.5
+    assert "nessuna lettera" in caplog.text and "STATO-SINTETICO" not in caplog.text
+
+
+@pytest.mark.parametrize("percorso", ["/v1/systemone", "/v1/systemone/batch", "/v1/systemone/batch/_results"])
+@pytest.mark.parametrize("a_pezzi", [False, True], ids=["intero", "a-pezzi"])
+def test_corpo_oltre_il_tetto_e_413(api, monkeypatch, percorso, a_pezzi):
+    monkeypatch.setattr(so, "CORPO_MAX", 100)
+    corpo = b'{"state": "' + b"x" * 200 + b'"}'
+    contenuto = iter([corpo[:60], corpo[60:]]) if a_pezzi else corpo
+    assert api.post(percorso, content=contenuto).status_code == 413
+
+
+@pytest.mark.parametrize("corpo", ["<html>errore</html>", '{"data": NaN}'], ids=["html", "nan"])
+def test_modelli_con_risposta_non_json_e_502(api, monkeypatch, corpo):
+    finto = httpx.MockTransport(lambda _r: httpx.Response(200, text=corpo))
+    monkeypatch.setattr(so, "_client", httpx.AsyncClient(transport=finto))
+    assert api.get("/v1/models").status_code == 502

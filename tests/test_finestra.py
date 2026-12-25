@@ -509,3 +509,176 @@ def test_sessione_non_permessa_con_permesso_di_altri_si_ferma(banco):
     assert r.returncode == 0, r.stderr
     assert "stop -s vecchia" in banco.chiamate() and "stop --all" not in banco.chiamate()
     assert sessioni_aperte(banco) == {}
+
+
+# --- caccia avversaria 2
+
+def test_server_vm_rotto_non_brucia_la_coda(banco, monkeypatch):
+    """Un guasto della VM non è un esito dell'elemento: resta in coda (e al `fallback`), non diventa `errored`."""
+    bid = banco.accoda(5, fallback="local")
+    r = banco.client.get(f"/v1/systemone/batch/{bid}", headers=banco.auth).json()
+    assert r["request_counts"]["queued"] == 5
+    # `svuota.py` risponde a questi stati con HTTP 500 (vedi `Elephant`)
+    batch_api._coda._db.execute("UPDATE item SET state = json_quote('ERRORE ' || id)")
+    esito = banco.gira()
+    assert esito.returncode == 14, esito.stderr
+    conti = banco.client.get(f"/v1/systemone/batch/{bid}", headers=banco.auth).json()["request_counts"]
+    assert conti["errored"] == 0 and conti["queued"] == 5, conti
+    assert sum("LOTTO=2" in c for c in banco.chiamate()) == 0
+
+
+def test_elementi_rifiutati_per_input_restano_errored(banco):
+    """Controprova: un `HTTP 400` è l'esito dell'elemento, anche se tocca tutto il lotto."""
+    banco.elephant.stato_errore = 400
+    bid = banco.accoda(2)
+    banco.client.get(f"/v1/systemone/batch/{bid}", headers=banco.auth)
+    batch_api._coda._db.execute("UPDATE item SET state = json_quote('ERRORE ' || id)")
+    esito = banco.gira()
+    assert esito.returncode == 0, esito.stderr
+    assert banco.client.get(f"/v1/systemone/batch/{bid}", headers=banco.auth).json()["request_counts"]["errored"] == 2
+
+
+# --- caccia alla finestra: due giri insieme
+
+
+def gira_stato(banco, tmp_path, *args):
+    """`stato.py` con l'unità ferma, come quando la finestra è lanciata a mano."""
+    ferma = tmp_path / "systemctl-ferma"
+    ferma.write_text("#!/bin/sh\necho inactive\n")
+    ferma.chmod(0o755)
+    stato = RADICE / "services" / "colab-elephant" / "stato.py"
+    return subprocess.run([sys.executable, str(stato), *args], env={**banco.env, "STATO_SYSTEMCTL": str(ferma)},
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_seconda_finestra_non_tocca_la_vm_della_prima(banco):
+    banco.accoda(1)
+    p = avviata(banco, FINTO_COLAB_AVVIO_S="3")
+    r = banco.gira(FINESTRA_BLOCCO_S="0")
+    assert r.returncode == 22, r.stderr
+    assert list(sessioni_aperte(banco)) == ["so-batch"]
+    _, err = p.communicate(timeout=60)
+    assert p.returncode == 0, err  # la prima finisce, col suo `_window end`
+    assert sum(x.startswith("new") for x in banco.chiamate()) == 1
+    assert sum(x.startswith("stop") for x in banco.chiamate()) == 1
+    f = banco.riassunto()["finestra"]
+    assert (f["last_code"], f["last_items"]) == (0, 1)
+
+
+@pytest.mark.parametrize("args", [(), ("--ferma-tutto",)])
+def test_stato_non_ferma_la_finestra_lanciata_a_mano(banco, tmp_path, args):
+    banco.accoda(1)
+    p = avviata(banco, FINTO_COLAB_AVVIO_S="3")
+    r = gira_stato(banco, tmp_path, *args)
+    assert r.returncode == 0, r.stderr
+    assert list(sessioni_aperte(banco)) == ["so-batch"] and segno(banco).exists()
+    _, err = p.communicate(timeout=60)
+    assert p.returncode == 0, err
+
+
+# --- caccia alla finestra: permessi, budget di tempo, consegna degli esiti
+
+
+def test_permesso_scritto_mentre_si_ferma_vale(banco, monkeypatch):
+    """Un altro lavoro scrive il permesso e apre la VM dopo che `ferma_tutto` ha già guardato i permessi."""
+    mod = finestra_mod()
+    monkeypatch.setenv("COLAB_PERMESSO_JSON", banco.env["COLAB_PERMESSO_JSON"])
+    altra_sessione(banco, "primo")  # un permesso c'è già: si ferma una sessione alla volta
+    fermate = []
+
+    class Finto(mod.Colab):
+        def __call__(self, *args, timeout=120):
+            fermate.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        def elenco(self):
+            mod.permesso.concedi("nuovo", 600, pid=os.getpid())  # arriva adesso: permesso, poi `new`
+            return [("nuovo", "finto-nuovo"), ("primo", "finto-primo")]
+
+    Finto().ferma_tutto(True)
+    assert fermate == []
+
+
+@pytest.mark.parametrize("trascorsi_min,attesa_max_s", [(0, 1500), (59, 960), (74, 60)])
+def test_attesa_del_lotto_non_oltre_la_vita_della_vm(monkeypatch, trascorsi_min, attesa_max_s):
+    """Il guardiano rilascia la VM a `max_min` + 15 dall'avvio: un lotto non si aspetta oltre."""
+    mod = finestra_mod()
+    f = mod.Finestra()
+    f.pol = {"max_min": 60, "lotto": 500, "cu_min": 5}
+    f.inizio = f.avvio_da = time.monotonic() - trascorsi_min * 60
+    attese = []
+    lease = iter([{"lease_id": "w_1", "items": [{"item_id": 1}]}, {"items": []}])
+    monkeypatch.setattr(mod, "chiama", lambda *a, **k: next(lease))
+    monkeypatch.setattr(f, "lotto", lambda n, lid, elementi, attesa: attese.append(attesa))
+    f.ciclo()
+    shutil.rmtree(f.tmp)
+    if trascorsi_min >= 60:
+        assert attese == []  # oltre `max_min` non si prende più niente
+    else:
+        assert attese[0] == pytest.approx(attesa_max_s, abs=5)
+
+
+@pytest.mark.parametrize("guasti,riesce", [(2, True), (3, False)])
+def test_results_si_ritenta(monkeypatch, guasti, riesce):
+    mod = finestra_mod()
+    monkeypatch.setenv("FINESTRA_RISULTATI_ATTESA_S", "0")
+    chiamate = []
+
+    def finta(*a, **k):
+        chiamate.append(a)
+        if len(chiamate) <= guasti:
+            raise mod.ErroreSO("finto")
+        return {"accettati": 1}
+
+    monkeypatch.setattr(mod, "chiama", finta)
+    if riesce:
+        assert mod.consegna("w_1", []) == {"accettati": 1}
+    else:
+        with pytest.raises(mod.Esito) as e:
+            mod.consegna("w_1", [])
+        assert e.value.codice == 14
+    assert len(chiamate) == 3
+
+
+def test_risposta_troncata_e_errore_di_system_one(monkeypatch):
+    mod = finestra_mod()
+
+    def tronca(*a, **k):
+        raise mod.http.client.IncompleteRead(b"{")
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", tronca)
+    with pytest.raises(mod.ErroreSO):
+        mod.chiama("GET", "/v1/systemone/batch")
+
+
+def test_esito_con_separatore_unicode_non_si_perde(monkeypatch):
+    """`svuota.py` scrive con `ensure_ascii=False`: U+2028 dentro una stringa non è la fine della riga."""
+    mod = finestra_mod()
+    f = mod.Finestra()
+    consegnati = []
+    esiti = f.tmp / "esiti-1.jsonl"
+    esiti.write_text(json.dumps({"item_id": 1, "error": "HTTP 400: a\u2028b"}, ensure_ascii=False) + "\n",
+                     encoding="utf-8")
+    ok = subprocess.CompletedProcess((), 0, "", "")
+
+    class Finto:
+        def __call__(self, *a, **k):
+            return ok
+
+        def in_fondo(self, *a):
+            pass
+
+        def termina_figli(self):
+            pass
+
+        def attendi(self, nomi, tetto):
+            return "FATTO-1"
+
+        def scarica(self, nome, cartella):
+            return esiti
+
+    f.colab = Finto()
+    monkeypatch.setattr(mod, "consegna", lambda lid, r: consegnati.extend(r) or {"accettati": len(r)})
+    f.lotto(1, "w_1", [{"item_id": 1, "state": "x", "questions": {}}], 10)
+    shutil.rmtree(f.tmp)
+    assert [r["item_id"] for r in consegnati] == [1]

@@ -14,6 +14,7 @@ import time
 
 log = logging.getLogger("llm-gateway")
 ALIAS_MAX = 100
+RIPROVA_IN_VOLO_S = 5
 RIFIUTATE_PRIMA = ("gateway_budget", "gateway_permission", "gateway_model")   # non contano nel minuto
 CAMPI = ("ts", "chiamante", "formato", "alias", "provider", "modello", "chiave", "stato", "token_in", "token_cache",
          "token_out", "costo_usd", "ms", "ripiego", "stream", "errore")
@@ -55,6 +56,11 @@ def costo(cfg, provider, modello, usage, t):
     return c
 
 
+def stima(cfg, elementi, byte_corpo, uscita, t):
+    """USD da prenotare per una richiesta non ancora servita: il più caro elemento della catena, 4 byte per token."""
+    return max(costo(cfg, p, m, (byte_corpo // 4, 0, uscita), t) for p, m in elementi)
+
+
 def riga_json(r):
     return json.dumps({k: r[k] for k in CAMPI}, ensure_ascii=False, separators=(",", ":")) + "\n"
 
@@ -65,6 +71,7 @@ class Consumi:
         self.giorni = collections.defaultdict(float)   # (chiamante, "AAAA-MM-GG") → USD
         self.mesi = collections.defaultdict(float)     # (chiamante, "AAAA-MM") → USD
         self.minuto = collections.defaultdict(collections.deque)   # chiamante → istanti delle richieste accettate
+        self.prenotate = collections.defaultdict(list)   # chiamante → stime (USD) delle richieste in volo
         self.fd = None
         self.ricostruisci()
 
@@ -97,8 +104,11 @@ class Consumi:
         g = _utc(t or time.time()).strftime("%Y-%m-%d")
         return self.giorni[(chiamante, g)], self.mesi[(chiamante, g[:7])]
 
-    def controlla(self, nome, voce, t=None):
-        """None se la richiesta può partire (e la conta nel minuto), altrimenti (secondi di retry-after) del primo limite superato."""
+    def controlla(self, nome, voce, t=None, stima=0.0):
+        """None se la richiesta può partire (la conta nel minuto e ne prenota la `stima`, da rendere con `libera`),
+        altrimenti (secondi di retry-after) del primo limite superato.
+
+        Il costo vero si sa solo a risposta finita: senza la prenotazione le richieste concorrenti passerebbero tutte."""
         t = t or time.time()
         coda = self.minuto[nome]
         while coda and t - coda[0] >= 60:
@@ -114,8 +124,17 @@ class Consumi:
         if voce.get("budget_mese_usd") is not None and m >= voce["budget_mese_usd"]:
             primo = (d.replace(day=28) + datetime.timedelta(days=4)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
             return max(1, math.ceil(primo.timestamp() - t))
+        in_volo = sum(self.prenotate[nome])
+        for limite, speso in ((voce.get("budget_giorno_usd"), g), (voce.get("budget_mese_usd"), m)):
+            if limite is not None and speso + in_volo >= limite:
+                return RIPROVA_IN_VOLO_S   # non è speso: si libera quando le richieste in volo finiscono
         coda.append(t)
+        self.prenotate[nome].append(stima)
         return None
+
+    def libera(self, nome, stima):
+        """Rende la prenotazione di una richiesta ammessa da `controlla`: da qui conta solo il costo registrato."""
+        self.prenotate[nome].remove(stima)
 
     def scrivi(self, nome, formato, alias, t0, ms, stato, errore, esito=None, ripiego=0):
         """Costruisce la riga, aggiorna i contatori e la appende al registro. Un errore di scrittura si registra nel journal

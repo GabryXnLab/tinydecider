@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Permesso condiviso delle sessioni Colab: chi apre una VM sullo stesso account la dichiara qui, e `stato.py` e
-`finestra.py` non la fermano. Formato e regole di validità: README, «Permesso delle sessioni». Solo libreria standard.
+`finestra.py` non la fermano. Formato e regole di validità: README, «Permesso delle sessioni». Solo libreria standard; Linux e Windows.
 
     permesso.py concedi --sessione NOME --minuti N (--unita NOME.service | --pid PID)
     permesso.py togli --sessione NOME
@@ -11,19 +11,20 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fcntl
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Niente `?` (è il nome che `colab sessions` dà alle assegnazioni note solo al server) né `-` iniziale (opzione).
 NOME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 UNITA = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@:\\-]*")
+WINDOWS = os.name == "nt"
 
 
 def percorso() -> Path:
@@ -54,7 +55,23 @@ def _voci(p: Path) -> list:
     return voci if isinstance(voci, list) else []
 
 
+def _processo_vivo_windows(pid: int) -> bool:
+    """Su Windows `os.kill(pid, 0)` non sonda: 0 è `CTRL_C_EVENT`, e interrompe il gruppo del processo."""
+    import ctypes
+    k = ctypes.windll.kernel32
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return k.GetLastError() == 5  # ERROR_ACCESS_DENIED: esiste ma non è nostro
+    try:
+        codice = ctypes.c_ulong()
+        return bool(k.GetExitCodeProcess(h, ctypes.byref(codice))) and codice.value == 259  # STILL_ACTIVE
+    finally:
+        k.CloseHandle(h)
+
+
 def _processo_vivo(pid: int) -> bool:
+    if WINDOWS:
+        return _processo_vivo_windows(pid)
     try:
         os.kill(pid, 0)
     except PermissionError:
@@ -86,13 +103,44 @@ def sessioni_coperte() -> set[str]:
     return {v["sessione"] for v in _voci(percorso()) if _valida(v)}
 
 
+def _prova_blocco(f) -> bool:
+    """Blocco esclusivo, senza attesa, sul file aperto `f`; False se ce l'ha un altro processo."""
+    try:
+        if WINDOWS:
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, PermissionError):
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def blocco(file: Path, attesa_s: float | None = None):
+    """Blocco esclusivo fra processi su `file`: dà True se preso entro `attesa_s` (None: aspetta quanto serve). Il
+    sistema lo rilascia anche se il processo muore; i figli non lo ereditano."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with open(file, "a") as f:
+        fine = None if attesa_s is None else time.monotonic() + attesa_s
+        while not (preso := _prova_blocco(f)) and (fine is None or time.monotonic() < fine):
+            time.sleep(0.05)
+        try:
+            yield preso
+        finally:
+            if preso and WINDOWS:  # su Unix basta la chiusura
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 @contextlib.contextmanager
 def _file_bloccato():
-    """Legge-modifica-scrive sotto `flock` su `<file>.lock` (il file stesso viene sostituito, non si può bloccare)."""
+    """Legge-modifica-scrive sotto blocco esclusivo su `<file>.lock` (il file stesso viene sostituito, non si può bloccare)."""
     p = percorso()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with open(p.with_name(p.name + ".lock"), "a") as blocco:
-        fcntl.flock(blocco, fcntl.LOCK_EX)
+    with blocco(p.with_name(p.name + ".lock")):
         voci = _voci(p)
         yield voci
         fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=p.name + ".")
