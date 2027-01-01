@@ -158,3 +158,12 @@ def test_chiamate_registrate(colab):
     colab("whoami")
     colab("usage")
     assert (colab.stato / "chiamate.log").read_text().splitlines() == ["whoami", "usage"]
+
+
+def test_sessioni_mai_a_metà(colab):
+    """Chi ha il file aperto mentre la CLI scrive legge lo stato di prima, intero: riscriverlo sul posto lo svuotava."""
+    aperta(colab)
+    with open(colab.stato / "sessioni.json", encoding="utf-8") as f:
+        assert colab("stop", "-s", "so-batch").returncode == 0
+        assert "so-batch" in json.load(f)
+    assert json.loads((colab.stato / "sessioni.json").read_text()) == {}

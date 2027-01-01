@@ -74,7 +74,10 @@ def sessioni():
 
 def salva(s):
     STATO.mkdir(parents=True, exist_ok=True)
-    (STATO / "sessioni.json").write_text(json.dumps(s))
+    # intero o niente: chi legge mentre la CLI scrive troverebbe il file vuoto
+    provvisorio = STATO / f"sessioni.{os.getpid()}.tmp"
+    provvisorio.write_text(json.dumps(s))
+    os.replace(provvisorio, STATO / "sessioni.json")
 
 
 def disco(nome, remoto):
